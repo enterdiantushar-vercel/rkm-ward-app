@@ -5,30 +5,50 @@ import Link from "next/link";
 import {
   ArrowRight,
   Building2,
+  CheckCircle2,
   ClipboardCheck,
+  KeyRound,
   Loader2,
+  Lock,
   Microscope,
-  ShieldCheck
+  ShieldCheck,
+  Sliders
 } from "lucide-react";
-import { getStoredAuth, loginWithMongo } from "@/lib/auth";
+import {
+  AuthUser,
+  loginWithMongo,
+  sendOtpRequest,
+  verifyOtpRequest,
+  verifyServerSession
+} from "@/lib/auth";
 import AppHeader from "@/components/AppHeader";
 
 export default function HomePage() {
   const [loadingSession, setLoadingSession] = useState(true);
-  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");
+
+  // Optional inline OTP verification modal state
+  const [showOtpBox, setShowOtpBox] = useState(false);
+  const [otpPhone, setOtpPhone] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpStatus, setOtpStatus] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
-    const stored = getStoredAuth();
-    setUserEmail(stored?.user.email || null);
-    setLoadingSession(false);
+    verifyServerSession()
+      .then((user) => {
+        setCurrentUser(user);
+        if (user?.phone) setOtpPhone(user.phone);
+      })
+      .finally(() => setLoadingSession(false));
   }, []);
 
   async function handleLogin(e: React.FormEvent) {
@@ -42,11 +62,47 @@ export default function HomePage() {
     setAuthLoading(true);
     try {
       const user = await loginWithMongo(email.trim(), password);
-      setUserEmail(user.email);
+      setCurrentUser(user);
+      if (user.phone) setOtpPhone(user.phone);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Login failed.");
     } finally {
       setAuthLoading(false);
+    }
+  }
+
+  async function handleSendOtp() {
+    setOtpBusy(true);
+    setOtpStatus("");
+    try {
+      const res = await sendOtpRequest(otpPhone.trim() || undefined);
+      setOtpStatus(
+        res.devOtp
+          ? `OTP sent (${res.maskedPhone}). Dev OTP: ${res.devOtp}`
+          : `OTP sent via SMS to ${res.maskedPhone}.`
+      );
+    } catch (err) {
+      setOtpStatus(err instanceof Error ? err.message : "Could not send OTP.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function handleVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!otpCode.trim()) return;
+    setOtpBusy(true);
+    setOtpStatus("");
+    try {
+      const res = await verifyOtpRequest(otpCode.trim());
+      setCurrentUser(res.user);
+      setOtpStatus("OTP verified for this session.");
+      setOtpCode("");
+      setTimeout(() => setShowOtpBox(false), 900);
+    } catch (err) {
+      setOtpStatus(err instanceof Error ? err.message : "Invalid OTP.");
+    } finally {
+      setOtpBusy(false);
     }
   }
 
@@ -55,7 +111,7 @@ export default function HomePage() {
       <AppHeader
         title="RKMSP Clinical Suite"
         subtitle="Ramakrishna Mission Seva Pratishthan • Ayushman Bharat (PM-JAY)"
-        userEmail={userEmail || undefined}
+        userEmail={currentUser?.email}
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
@@ -66,7 +122,7 @@ export default function HomePage() {
               <span className="text-sm font-medium text-slate-600">Loading workspace...</span>
             </div>
           </div>
-        ) : !userEmail ? (
+        ) : !currentUser ? (
           <div className="mx-auto mt-8 max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm border-t-4 border-t-teal-700">
             <div className="mb-6 text-center">
               <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
@@ -74,7 +130,7 @@ export default function HomePage() {
               </div>
               <h2 className="text-xl font-bold text-slate-900">Clinical Staff Login</h2>
               <p className="mt-1 text-xs text-slate-500">
-                Sign in with your MongoDB hospital account to access ward rounds and patient charts
+                Sign in with your hospital staff account to access ward rounds and patient charts
               </p>
             </div>
 
@@ -128,14 +184,83 @@ export default function HomePage() {
           </div>
         ) : (
           <div>
-            <div className="mb-8">
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                Clinical Modules
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Select a hospital module to manage inpatient rounds, digitalize clinical notes, or review patient records.
-              </p>
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                  Clinical Modules
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Select a hospital module to manage inpatient rounds, digitalize clinical notes, or review patient records.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {currentUser.otpVerified ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    OTP Verified Session
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowOtpBox((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+                    Verify Mobile OTP
+                  </button>
+                )}
+
+                {currentUser.is_admin && (
+                  <Link
+                    href="/admin"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 transition"
+                  >
+                    <Sliders className="h-3.5 w-3.5" />
+                    Admin &amp; Security Panel
+                  </Link>
+                )}
+              </div>
             </div>
+
+            {showOtpBox && !currentUser.otpVerified && (
+              <div className="mb-6 rounded-xl border border-teal-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Lock className="h-4 w-4 text-teal-700" />
+                  <span className="text-xs font-bold text-slate-800">Session OTP Verification</span>
+                  <input
+                    type="text"
+                    placeholder="+91 mobile number"
+                    value={otpPhone}
+                    onChange={(e) => setOtpPhone(e.target.value)}
+                    className="clinical-input max-w-[180px] py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendOtp}
+                    disabled={otpBusy}
+                    className="btn-outline py-1.5 text-xs"
+                  >
+                    Send OTP
+                  </button>
+                  <form onSubmit={handleVerifyOtp} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder="6-digit OTP"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      className="clinical-input max-w-[130px] py-1.5 text-xs"
+                    />
+                    <button type="submit" disabled={otpBusy} className="btn-teal py-1.5 text-xs">
+                      Verify
+                    </button>
+                  </form>
+                  {otpStatus && (
+                    <span className="text-xs font-semibold text-teal-800">{otpStatus}</span>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-6 md:grid-cols-3">
               <Link
@@ -194,15 +319,15 @@ export default function HomePage() {
                   </div>
                   <h3 className="text-lg font-bold text-slate-900">DIAGNOSTIC MODULE</h3>
                   <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    Pathology, microbiology cultures, and radiology investigation integration with ward progress notes.
+                    Pathology, microbiology cultures, and radiology investigation integration with immutable signed reporting.
                   </p>
                 </div>
                 <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4">
                   <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
-                    Coming Soon
+                    Lab &amp; X-Ray
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 group-hover:translate-x-0.5 transition">
-                    Preview <ArrowRight className="h-3.5 w-3.5" />
+                    Open Module <ArrowRight className="h-3.5 w-3.5" />
                   </span>
                 </div>
               </Link>

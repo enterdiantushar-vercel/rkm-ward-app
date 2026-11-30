@@ -4,13 +4,15 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { getStoredAuth, logoutAuth } from "@/lib/auth";
+import { getStoredAuth, logoutAuth, refreshMongoSession, verifyServerSession } from "@/lib/auth";
 
 export interface GuardSession {
   userId: string;
   email: string;
   isAdmin: boolean;
   fullName: string;
+  roles: string[];
+  otpVerified: boolean;
 }
 
 interface AuthGuardProps {
@@ -37,14 +39,23 @@ export default function AuthGuard({ children }: AuthGuardProps) {
       }, 30 * 60 * 1000);
     };
 
+    // Keep active sessions silently refreshed every 15m while user is active
+    const refreshInterval = setInterval(() => {
+      if (getStoredAuth()) {
+        refreshMongoSession().catch(() => {});
+      }
+    }, 15 * 60 * 1000);
+
     async function verifySession() {
-      const mongoAuth = getStoredAuth();
-      if (mongoAuth) {
+      const serverUser = await verifyServerSession();
+      if (serverUser) {
         setSessionInfo({
-          userId: mongoAuth.user.id,
-          email: mongoAuth.user.email,
-          isAdmin: !!mongoAuth.user.is_admin,
-          fullName: mongoAuth.user.fullName || mongoAuth.user.email
+          userId: serverUser.id,
+          email: serverUser.email,
+          isAdmin: !!serverUser.is_admin,
+          fullName: serverUser.fullName || serverUser.email,
+          roles: serverUser.roles || [serverUser.role],
+          otpVerified: Boolean(serverUser.otpVerified)
         });
         setChecking(false);
         resetTimer();
@@ -58,7 +69,9 @@ export default function AuthGuard({ children }: AuthGuardProps) {
           userId: data.session.user.id,
           email: data.session.user.email || "",
           isAdmin: false,
-          fullName: data.session.user.email || ""
+          fullName: data.session.user.email || "",
+          roles: ["doctor"],
+          otpVerified: false
         });
         setChecking(false);
         resetTimer();
@@ -75,6 +88,7 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
     return () => {
       clearTimeout(timer);
+      clearInterval(refreshInterval);
       events.forEach((evt) => document.removeEventListener(evt, resetTimer));
     };
   }, [router]);

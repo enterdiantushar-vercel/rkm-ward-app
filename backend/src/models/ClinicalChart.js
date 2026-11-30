@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 
+// Rules C2 & W5: Immutable clinical charts; corrections create a new entry linked via corrected_from_id
 const clinicalChartSchema = new mongoose.Schema(
   {
     supabase_id: { type: Number, index: true, sparse: true },
@@ -10,7 +11,9 @@ const clinicalChartSchema = new mongoose.Schema(
     raw_dictation: { type: String, default: "" },
     signed_by: { type: String, default: null },
     author_email: { type: String, default: "" },
-    pdf_storage_path: { type: String, default: "" }
+    pdf_storage_path: { type: String, default: "" },
+    storage_provider: { type: String, enum: ["r2", "supabase"], default: "r2" },
+    corrected_from_id: { type: mongoose.Schema.Types.ObjectId, ref: "ClinicalChart", default: null }
   },
   { timestamps: true }
 );

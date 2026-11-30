@@ -1,8 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Eraser, Save } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { CheckCircle2, Eraser, Loader2, Save } from "lucide-react";
+import {
+  apiGetMyDoctorProfile,
+  apiSaveMyDoctorProfile,
+  apiUploadStorage
+} from "@/lib/api";
 
 export interface DoctorSignatureValue {
   name: string;
@@ -18,19 +22,26 @@ interface SignaturePadProps {
   onChange: (next: DoctorSignatureValue) => void;
 }
 
-function blobToPng(blob: Blob): Promise<string | null> {
-  return new Promise((res) => {
-    const im = new Image();
-    im.onload = () => {
-      const c = document.createElement("canvas");
-      c.width = im.width;
-      c.height = im.height;
-      c.getContext("2d")?.drawImage(im, 0, 0);
-      res(c.toDataURL("image/png"));
-    };
-    im.onerror = () => res(null);
-    im.src = URL.createObjectURL(blob);
-  });
+async function fetchUrlAsDataUrl(url?: string | null): Promise<string | null> {
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
 }
 
 export default function SignaturePad({ userId, userEmail, value, onChange }: SignaturePadProps) {
@@ -39,12 +50,12 @@ export default function SignaturePad({ userId, userEmail, value, onChange }: Sig
   const [hasDrawn, setHasDrawn] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string>("");
   const [profileApproved, setProfileApproved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState("");
 
   const storageKey = `rkmsig:${userEmail}`;
 
   useEffect(() => {
-    // Load local saved signature first
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
       if (saved) {
@@ -59,53 +70,38 @@ export default function SignaturePad({ userId, userEmail, value, onChange }: Sig
       // ignore
     }
 
-    // Also check approved hospital doctor_profiles if logged in via Supabase UUID
     async function loadProfile() {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(userId)) {
-        setProfileMsg("Draw your signature below and save it to reuse across charts.");
-        return;
-      }
       try {
-        const { data } = await supabase
-          .from("doctor_profiles")
-          .select("*")
-          .eq("user_id", userId)
-          .maybeSingle();
-
-        if (!data) {
-          setProfileMsg("Draw your signature below and save it to reuse across charts.");
-          return;
-        }
-        if (!data.approved) {
-          setProfileMsg("Hospital signature is pending admin approval. Draw below for now.");
+        const profile = await apiGetMyDoctorProfile();
+        if (!profile) {
+          setProfileMsg("Draw your signature below and save it to your hospital profile.");
           return;
         }
 
-        const getPng = async (path?: string) => {
-          if (!path) return null;
-          const r = await supabase.storage.from("doctor-signatures").download(path);
-          return r.data ? await blobToPng(r.data) : null;
-        };
-
-        const [sigPng, stampPng] = await Promise.all([
-          getPng(data.signature_path),
-          getPng(data.stamp_path)
+        const [sigDataUrl, stampDataUrl] = await Promise.all([
+          fetchUrlAsDataUrl(profile.signatureUrl),
+          fetchUrlAsDataUrl(profile.stampUrl)
         ]);
 
-        const desig = [data.designation, data.reg_no ? `Reg. No. ${data.reg_no}` : ""]
+        const desig = [
+          profile.designation,
+          profile.reg_no ? `Reg. No. ${profile.reg_no}` : ""
+        ]
           .filter(Boolean)
           .join(", ");
 
-        setProfileApproved(true);
+        setProfileApproved(Boolean(profile.approved));
         setProfileMsg(
-          `Your approved hospital signature${stampPng ? " and stamp" : ""} will be attached automatically.`
+          profile.approved
+            ? `Admin-approved clinician signature${stampDataUrl ? " and stamp" : ""} loaded from private hospital vault.`
+            : "Signature stored in private vault (pending administrator approval)."
         );
 
         onChange({
-          name: data.full_name || value.name,
+          name: profile.full_name || value.name,
           desig: desig || value.desig,
-          img: sigPng || value.img,
-          stamp: stampPng
+          img: sigDataUrl || value.img,
+          stamp: stampDataUrl
         });
       } catch {
         setProfileMsg("Draw your signature below and save it to reuse across charts.");
@@ -161,25 +157,50 @@ export default function SignaturePad({ userId, userEmail, value, onChange }: Sig
     setSavedFeedback("");
   }
 
-  function saveLocalSignature() {
+  async function saveSignatureProfile() {
     if (!value.name.trim()) {
       alert("Please enter the Doctor Name first.");
       return;
     }
-    const imgData = hasDrawn && canvasRef.current ? canvasRef.current.toDataURL("image/png") : value.img;
+    const imgData =
+      hasDrawn && canvasRef.current ? canvasRef.current.toDataURL("image/png") : value.img;
     if (!imgData) {
       alert("Please draw your signature first.");
       return;
     }
+
+    setSaving(true);
+    setSavedFeedback("");
     try {
       localStorage.setItem(
         storageKey,
         JSON.stringify({ name: value.name.trim(), desig: value.desig.trim(), img: imgData })
       );
       onChange({ ...value, img: imgData });
-      setSavedFeedback("Signature saved on this device.");
+
+      const pngBlob = await dataUrlToBlob(imgData);
+      const uploaded = await apiUploadStorage({
+        path: `doctor-signatures/${userId}/signature.png`,
+        blob: pngBlob,
+        contentType: "image/png"
+      });
+
+      const saved = await apiSaveMyDoctorProfile({
+        full_name: value.name.trim(),
+        designation: value.desig.trim(),
+        signature_path: uploaded.path
+      });
+
+      setProfileApproved(Boolean(saved?.approved));
+      setSavedFeedback(
+        saved?.approved
+          ? "Signature synced to private vault (Approved)."
+          : "Signature synced to private vault (Awaiting Admin Approval)."
+      );
     } catch {
-      // ignore storage quota errors
+      setSavedFeedback("Signature saved on this device.");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -200,7 +221,9 @@ export default function SignaturePad({ userId, userEmail, value, onChange }: Sig
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
-          <label className="mb-1.5 block text-xs font-semibold text-slate-700">Doctor Full Name</label>
+          <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+            Doctor Full Name
+          </label>
           <input
             type="text"
             className="clinical-input"
@@ -246,9 +269,14 @@ export default function SignaturePad({ userId, userEmail, value, onChange }: Sig
           <Eraser className="h-3.5 w-3.5" />
           Clear
         </button>
-        <button type="button" onClick={saveLocalSignature} className="btn-sky py-2 text-xs">
-          <Save className="h-3.5 w-3.5" />
-          Save Signature on Device
+        <button
+          type="button"
+          onClick={saveSignatureProfile}
+          disabled={saving}
+          className="btn-sky py-2 text-xs"
+        >
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+          {saving ? "Saving..." : "Save Signature"}
         </button>
         {value.img && (
           <img

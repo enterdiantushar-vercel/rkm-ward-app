@@ -16,7 +16,12 @@ import {
   User
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { apiSaveChartToMongo, apiSort, apiTranscribe } from "@/lib/api";
+import {
+  apiSaveChartToMongo,
+  apiSort,
+  apiTranscribe,
+  apiUploadStorage
+} from "@/lib/api";
 import { ADULT_SECTIONS, istTodayStr, NICU_SECTIONS } from "@/lib/constants";
 import { buildClinicalNotePdf } from "@/lib/pdfBuilders";
 import AppHeader from "@/components/AppHeader";
@@ -540,29 +545,39 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         logoData
       });
 
-      const storagePath = `${currentPatient.mrd}/${chartDate}/IPD Chart-${Date.now()}.pdf`;
-      const { error: upErr } = await supabase.storage
-        .from("patient-photos")
-        .upload(storagePath, out.blob, { contentType: "application/pdf" });
+      const storagePath = `patient-photos/${currentPatient.mrd}/${chartDate}/IPD Chart-${Date.now()}.pdf`;
+      let uploadedPath = "";
+      let storageProvider: "r2" | "supabase" = "r2";
 
-      if (upErr) {
-        warnMsg += `PDF upload failed: ${upErr.message}. `;
-      } else {
-        const { error: insErr } = await supabase.from("daily_photos").insert([
-          {
-            mrd: currentPatient.mrd,
-            photo_date: chartDate,
-            photo_type: "IPD Chart",
-            photo_url: storagePath,
-            file_type: "pdf",
-            geo_location: "",
-            uploaded_by: email
-          }
-        ]);
-        if (insErr) warnMsg += `Could not add to daily_photos: ${insErr.message}. `;
+      try {
+        const upRes = await apiUploadStorage({
+          path: storagePath,
+          blob: out.blob,
+          contentType: "application/pdf"
+        });
+        uploadedPath = upRes.path;
+        storageProvider = upRes.provider;
+
+        await supabase
+          .from("daily_photos")
+          .insert([
+            {
+              mrd: currentPatient.mrd,
+              photo_date: chartDate,
+              photo_type: "IPD Chart",
+              photo_url: uploadedPath,
+              file_type: "pdf",
+              geo_location: "",
+              uploaded_by: email
+            }
+          ]);
+      } catch (uploadErr) {
+        warnMsg += `PDF upload failed: ${
+          uploadErr instanceof Error ? uploadErr.message : String(uploadErr)
+        }. `;
       }
 
-      // Sync text data to MongoDB non-blockingly
+      // Sync text data + signed path to MongoDB
       await apiSaveChartToMongo({
         mrd: String(currentPatient.mrd),
         chart_date: chartDate,
@@ -570,7 +585,8 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         data: fields,
         raw_dictation: dictation,
         signed_by: signature.name.trim() || null,
-        pdf_storage_path: upErr ? "" : storagePath
+        pdf_storage_path: uploadedPath,
+        storage_provider: storageProvider
       });
 
       const url = URL.createObjectURL(out.blob);

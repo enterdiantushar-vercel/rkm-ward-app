@@ -21,7 +21,13 @@ import {
   X
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { apiSyncPatientToMongo } from "@/lib/api";
+import {
+  apiGetSignedUrl,
+  apiRecordDailyPhoto,
+  apiRecordWardHistory,
+  apiSyncPatientToMongo,
+  apiUploadStorage
+} from "@/lib/api";
 import {
   DOCTOR_UNIT_GROUPS,
   doctorUnitLabel,
@@ -225,28 +231,35 @@ function PatientDetailContent({
     try {
       const items = await queueGetAll();
       for (const item of items) {
-        const filePath = `${item.mrd}/${item.photoDate}/${item.slotType}-${Date.now()}.pdf`;
-        const { error: upErr } = await supabase.storage.from("patient-photos").upload(filePath, item.blob);
-        if (upErr) {
-          if (looksLikeNetworkFailure(upErr)) break;
-          continue;
-        }
-        const { error: insErr } = await supabase.from("daily_photos").insert([
-          {
-            mrd: item.mrd,
+        const filePath = `patient-photos/${item.mrd}/${item.photoDate}/${item.slotType}-${Date.now()}.pdf`;
+        try {
+          const uploaded = await apiUploadStorage({
+            path: filePath,
+            blob: item.blob,
+            contentType: "application/pdf"
+          });
+          await apiRecordDailyPhoto(item.mrd, {
             photo_date: item.photoDate,
             photo_type: item.slotType,
-            photo_url: filePath,
+            photo_url: uploaded.path,
             file_type: "pdf",
-            geo_location: item.geoStoreText,
-            uploaded_by: item.uploadedBy
-          }
-        ]);
-        if (insErr) {
-          if (looksLikeNetworkFailure(insErr)) break;
-          continue;
+            geo_location: item.geoStoreText
+          });
+          await supabase.from("daily_photos").insert([
+            {
+              mrd: item.mrd,
+              photo_date: item.photoDate,
+              photo_type: item.slotType,
+              photo_url: uploaded.path,
+              file_type: "pdf",
+              geo_location: item.geoStoreText,
+              uploaded_by: item.uploadedBy
+            }
+          ]);
+          if (item.id !== undefined) await queueDelete(item.id);
+        } catch (err) {
+          if (looksLikeNetworkFailure(err)) break;
         }
-        if (item.id !== undefined) await queueDelete(item.id);
       }
     } finally {
       flushingRef.current = false;
@@ -359,10 +372,18 @@ function PatientDetailContent({
 
   async function uploadPdfBlob(blob: Blob, slotType: string, geoText: string): Promise<{ ok: boolean; queued: boolean }> {
     try {
-      const filePath = `${mrd}/${today}/${slotType}-${Date.now()}.pdf`;
-      const { error: upErr } = await supabase.storage.from("patient-photos").upload(filePath, blob);
-      if (upErr) {
-        if (looksLikeNetworkFailure(upErr)) {
+      const filePath = `patient-photos/${mrd}/${today}/${slotType}-${Date.now()}.pdf`;
+      let uploadedPath = filePath;
+
+      try {
+        const uploaded = await apiUploadStorage({
+          path: filePath,
+          blob,
+          contentType: "application/pdf"
+        });
+        uploadedPath = uploaded.path;
+      } catch (upErr) {
+        if (looksLikeNetworkFailure(upErr) || !navigator.onLine) {
           await queueAdd({
             mrd,
             slotType,
@@ -375,16 +396,24 @@ function PatientDetailContent({
           await refreshOfflineBanner();
           return { ok: true, queued: true };
         }
-        alert("Upload failed: " + upErr.message);
+        alert("Upload failed: " + (upErr instanceof Error ? upErr.message : String(upErr)));
         return { ok: false, queued: false };
       }
+
+      await apiRecordDailyPhoto(mrd, {
+        photo_date: today,
+        photo_type: slotType,
+        photo_url: uploadedPath,
+        file_type: "pdf",
+        geo_location: geoText
+      });
 
       const { error: insErr } = await supabase.from("daily_photos").insert([
         {
           mrd,
           photo_date: today,
           photo_type: slotType,
-          photo_url: filePath,
+          photo_url: uploadedPath,
           file_type: "pdf",
           geo_location: geoText,
           uploaded_by: email
@@ -495,6 +524,15 @@ function PatientDetailContent({
   }
 
   async function openInModal(path: string) {
+    try {
+      if (path.startsWith("patient-photos/") || path.startsWith("clinical-pdfs/") || path.startsWith("diagnostics/")) {
+        const res = await apiGetSignedUrl(path, 300);
+        setPreviewUrl(res.signedUrl);
+        return;
+      }
+    } catch {
+      // fallback to legacy Supabase signed url below
+    }
     const { data, error } = await supabase.storage.from("patient-photos").createSignedUrl(path, 300);
     if (error || !data) {
       alert("Could not open file: " + (error ? error.message : "unknown error"));
@@ -513,6 +551,23 @@ function PatientDetailContent({
     else if (entry.photo_type === "Drug Chart") displayType = "MEDICINE CARD";
 
     const fileName = `${displayType} ${dayNum}`.replace(/[\\/:*?"<>|]/g, "").trim() + ".pdf";
+    try {
+      if (
+        entry.photo_url.startsWith("patient-photos/") ||
+        entry.photo_url.startsWith("clinical-pdfs/") ||
+        entry.photo_url.startsWith("diagnostics/")
+      ) {
+        const res = await apiGetSignedUrl(entry.photo_url, 300);
+        const link = document.createElement("a");
+        link.href = res.signedUrl;
+        link.download = fileName;
+        link.target = "_blank";
+        link.click();
+        return;
+      }
+    } catch {
+      // fallback to legacy Supabase signed url
+    }
     const { data, error } = await supabase.storage
       .from("patient-photos")
       .createSignedUrl(entry.photo_url, 300, { download: fileName });
@@ -541,6 +596,13 @@ function PatientDetailContent({
     }
 
     if ((patient.ward || "") !== editWard || (patient.bed_no || "") !== editBed.trim()) {
+      await apiRecordWardHistory(mrd, {
+        from_ward: patient.ward || null,
+        from_bed: patient.bed_no || null,
+        to_ward: editWard,
+        to_bed: editBed.trim(),
+        effective_date: today
+      });
       await supabase.from("ward_history").insert([
         {
           mrd,
@@ -674,18 +736,10 @@ function PatientDetailContent({
     else await loadPhotos();
   }
 
-  async function adminDeleteCapture(id: number, path: string | null) {
-    if (!confirm("Permanently delete this capture?")) return;
-    if (path) {
-      const { error: sErr } = await supabase.storage.from("patient-photos").remove([path]);
-      if (sErr) {
-        alert("Storage delete failed: " + sErr.message);
-        return;
-      }
-    }
-    const { error: dbErr } = await supabase.from("daily_photos").delete().eq("id", id);
-    if (dbErr) alert("DB delete failed: " + dbErr.message);
-    else await loadPhotos();
+  async function adminDeleteCapture(_id: number, _path: string | null) {
+    alert(
+      "Medical-legal immutability enabled: uploaded patient documents cannot be deleted. Use the slot selector to re-categorize if misplaced."
+    );
   }
 
   async function markEnhanced() {

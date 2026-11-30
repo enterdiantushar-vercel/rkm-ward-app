@@ -18,6 +18,7 @@ frontend/.env.local
 
 # Logs & OS files
 *.log
+backend/backups/
 .DS_Store
 Thumbs.db
 .vercel
