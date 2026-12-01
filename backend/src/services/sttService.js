@@ -24,17 +24,24 @@ const TERMS_ADULT = [
   "dressing","drain","suture removal","discharge","antibiotics","day three","day five"
 ];
 
-async function callDeepgram(buf, mime, model, lang, terms) {
-  const qs = [
+async function callDeepgram(buf, mime, model, lang, terms, useTerms = true) {
+  const paramName =
+    model.startsWith("nova-3") || model.startsWith("flux") ? "keyterm" : "keywords";
+
+  const params = [
     `model=${encodeURIComponent(model)}`,
     `language=${encodeURIComponent(lang || "multi")}`,
     "smart_format=true",
     "punctuate=true"
-  ]
-    .concat(terms.slice(0, 75).map(t => `keyterm=${encodeURIComponent(t)}`))
-    .join("&");
+  ];
 
-  return fetch(`https://api.deepgram.com/v1/listen?${qs}`, {
+  if (useTerms && Array.isArray(terms) && terms.length > 0) {
+    params.push(
+      ...terms.slice(0, 50).map((t) => `${paramName}=${encodeURIComponent(t)}`)
+    );
+  }
+
+  return fetch(`https://api.deepgram.com/v1/listen?${params.join("&")}`, {
     method: "POST",
     headers: {
       Authorization: `Token ${config.deepgramApiKey}`,
@@ -54,19 +61,26 @@ async function transcribeAudio({ audioBase64, mime, chart = "nicu", language = "
   const terms = chart === "adult" ? TERMS_ADULT : TERMS_NICU;
   const primaryModel = config.deepgramModel || "nova-3";
 
-  let r = await callDeepgram(buf, cleanMime, primaryModel, language, terms);
+  let r = await callDeepgram(buf, cleanMime, primaryModel, language, terms, true);
 
-  // Fallback if model/language options are rejected
+  // Fallback 1: Nova-3 without keyterms (e.g. if keyterm + multi-lang combination rejected)
   if (!r.ok && (r.status === 400 || r.status === 404)) {
-    r = await callDeepgram(buf, cleanMime, "nova-3", language, terms);
+    r = await callDeepgram(buf, cleanMime, "nova-3", language, terms, false);
   }
+  // Fallback 2: Nova-2 with `keywords=` (never `keyterm=`)
   if (!r.ok && (r.status === 400 || r.status === 404)) {
-    r = await callDeepgram(buf, cleanMime, "nova-2", language === "multi" ? "en" : language, terms);
+    r = await callDeepgram(buf, cleanMime, "nova-2", language === "multi" ? "en" : language, terms, true);
+  }
+  // Fallback 3: Nova-2 plain
+  if (!r.ok && (r.status === 400 || r.status === 404)) {
+    r = await callDeepgram(buf, cleanMime, "nova-2", "en", [], false);
   }
 
   const j = await r.json();
   if (!r.ok) {
-    throw new Error(j.err_msg || j.message || "Speech service error");
+    const err = new Error(j.err_msg || j.message || "Speech service error");
+    err.status = r.status >= 400 && r.status < 500 ? 400 : 502;
+    throw err;
   }
 
   const alt = j.results?.channels?.[0]?.alternatives?.[0];
