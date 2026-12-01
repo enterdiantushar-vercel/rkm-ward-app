@@ -1,10 +1,8 @@
 /**
- * Idempotent Migration Script: Supabase (PostgreSQL Text Data) -> MongoDB Atlas
+ * Idempotent Non-Destructive Migration Script:
+ *   Supabase (PostgreSQL Text Tables + Storage Buckets) -> MongoDB Atlas + Cloudflare R2
  *
- * Fetches all text/metadata records from Supabase tables and upserts them into
- * MongoDB collections. Binary files (PDFs & photos) stay in Supabase Storage,
- * while their metadata & storage paths are stored cleanly in MongoDB.
- *
+ * NOTE: Strictly READS from Supabase and NEVER deletes or modifies anything inside Supabase.
  * Usage:
  *   cd backend && npm run migrate
  */
@@ -20,6 +18,8 @@ const CategoryHistory = require("../src/models/CategoryHistory");
 const EnhancementLog = require("../src/models/EnhancementLog");
 const LosReference = require("../src/models/LosReference");
 const StaffRole = require("../src/models/StaffRole");
+const DoctorProfile = require("../src/models/DoctorProfile");
+const { isR2Configured, uploadToR2 } = require("../src/services/r2Service");
 
 async function fetchAllFromSupabase(table) {
   const pageSize = 1000;
@@ -31,8 +31,8 @@ async function fetchAllFromSupabase(table) {
     const res = await fetch(url, {
       headers: {
         apikey: config.supabaseKey,
-        Authorization: `Bearer ${config.supabaseKey}`
-      }
+        Authorization: `Bearer ${config.supabaseKey}`,
+      },
     });
 
     if (res.status === 404) {
@@ -52,14 +52,46 @@ async function fetchAllFromSupabase(table) {
   return allRows;
 }
 
+async function downloadSupabaseStorageObject(bucket, rawPath) {
+  const clean = String(rawPath || "").replace(/^\/+/, "");
+  const objectPath = clean.startsWith(`${bucket}/`) ? clean.slice(bucket.length + 1) : clean;
+  const endpoints = [
+    `${config.supabaseUrl}/storage/v1/object/${bucket}/${objectPath}`,
+    `${config.supabaseUrl}/storage/v1/object/authenticated/${bucket}/${objectPath}`,
+  ];
+
+  for (const url of endpoints) {
+    const res = await fetch(url, {
+      headers: {
+        apikey: config.supabaseKey,
+        Authorization: `Bearer ${config.supabaseKey}`,
+      },
+    });
+    if (res.ok) {
+      const arrBuf = await res.arrayBuffer();
+      return {
+        buffer: Buffer.from(arrBuf),
+        contentType: res.headers.get("content-type") || "application/octet-stream",
+        objectPath,
+      };
+    }
+  }
+  return null;
+}
+
 async function migrate() {
+  if (!config.supabaseUrl || !config.supabaseKey) {
+    console.error("[Migration] SUPABASE_URL and SUPABASE_KEY are required in backend/.env.");
+    process.exit(1);
+  }
+
   const conn = await connectDB();
   if (!conn) {
     console.error("[Migration] Aborted: could not connect to MongoDB.");
     process.exit(1);
   }
 
-  console.log("[Migration] Starting Supabase -> MongoDB text data sync...");
+  console.log("[Migration] Starting non-destructive Supabase -> MongoDB + R2 migration...");
 
   // 1. Patients
   const patients = await fetchAllFromSupabase("Patients");
@@ -86,17 +118,39 @@ async function migrate() {
           birth_weight: p.birth_weight,
           admission_weight: p.admission_weight,
           age_text: p.age_text,
-          supabase_created_at: p.created_at ? new Date(p.created_at) : null
-        }
+          supabase_created_at: p.created_at ? new Date(p.created_at) : null,
+        },
       },
       { upsert: true }
     );
   }
   console.log(`[Migration] Patients synced: ${patients.length}`);
 
-  // 2. daily_photos (metadata only; files stay in Supabase Storage)
+  // 2. daily_photos + Storage object copy to R2
   const photos = await fetchAllFromSupabase("daily_photos");
+  let r2CopiedCount = 0;
   for (const ph of photos) {
+    let resolvedPhotoUrl = ph.photo_url || "";
+    if (resolvedPhotoUrl && isR2Configured() && !resolvedPhotoUrl.startsWith("http")) {
+      const targetKey = resolvedPhotoUrl.startsWith("patient-photos/")
+        ? resolvedPhotoUrl
+        : `patient-photos/${resolvedPhotoUrl.replace(/^\/+/, "")}`;
+      try {
+        const downloaded = await downloadSupabaseStorageObject("patient-photos", resolvedPhotoUrl);
+        if (downloaded && downloaded.buffer.length > 0) {
+          await uploadToR2({
+            key: targetKey,
+            buffer: downloaded.buffer,
+            contentType: ph.file_type === "pdf" ? "application/pdf" : downloaded.contentType,
+          });
+          resolvedPhotoUrl = targetKey;
+          r2CopiedCount++;
+        }
+      } catch (err) {
+        console.warn(`[Migration] R2 copy skipped for "${resolvedPhotoUrl}": ${err.message}`);
+      }
+    }
+
     await DailyPhoto.findOneAndUpdate(
       { supabase_id: ph.id },
       {
@@ -105,17 +159,17 @@ async function migrate() {
           mrd: String(ph.mrd),
           photo_date: ph.photo_date,
           photo_type: ph.photo_type,
-          photo_url: ph.photo_url || "",
+          photo_url: resolvedPhotoUrl,
           file_type: ph.file_type || "pdf",
           geo_location: ph.geo_location || "",
           uploaded_by: ph.uploaded_by || "",
-          uploaded_at: ph.uploaded_at ? new Date(ph.uploaded_at) : new Date()
-        }
+          uploaded_at: ph.uploaded_at ? new Date(ph.uploaded_at) : new Date(),
+        },
       },
       { upsert: true }
     );
   }
-  console.log(`[Migration] DailyPhoto metadata synced: ${photos.length}`);
+  console.log(`[Migration] DailyPhoto metadata synced: ${photos.length} (R2 files copied: ${r2CopiedCount})`);
 
   // 3. nicu_charts (Clinical round notes)
   const charts = await fetchAllFromSupabase("nicu_charts");
@@ -130,8 +184,8 @@ async function migrate() {
           chart_type: c.data?.chart_type === "adult" ? "adult" : "nicu",
           data: c.data || {},
           signed_by: c.signed_by || null,
-          author_email: c.author_email || ""
-        }
+          author_email: c.author_email || "",
+        },
       },
       { upsert: true }
     );
@@ -152,8 +206,8 @@ async function migrate() {
           new_ward: h.new_ward || "",
           new_bed: h.new_bed || "",
           changed_by: h.changed_by || "",
-          changed_at: h.changed_at ? new Date(h.changed_at) : new Date()
-        }
+          changed_at: h.changed_at ? new Date(h.changed_at) : new Date(),
+        },
       },
       { upsert: true }
     );
@@ -172,8 +226,8 @@ async function migrate() {
           old_category: h.old_category || "",
           new_category: h.new_category || "",
           changed_by: h.changed_by || "",
-          changed_at: h.changed_at ? new Date(h.changed_at) : new Date()
-        }
+          changed_at: h.changed_at ? new Date(h.changed_at) : new Date(),
+        },
       },
       { upsert: true }
     );
@@ -190,8 +244,8 @@ async function migrate() {
           supabase_id: l.id,
           mrd: String(l.mrd),
           marked_by: l.marked_by || "",
-          marked_at: l.marked_at ? new Date(l.marked_at) : new Date()
-        }
+          marked_at: l.marked_at ? new Date(l.marked_at) : new Date(),
+        },
       },
       { upsert: true }
     );
@@ -208,8 +262,8 @@ async function migrate() {
           code: String(r.code),
           package_name: r.package_name || "",
           los_days: r.los_days ?? null,
-          los_display: r.los_display || ""
-        }
+          los_display: r.los_display || "",
+        },
       },
       { upsert: true }
     );
@@ -225,19 +279,69 @@ async function migrate() {
         $set: {
           supabase_id: r.id,
           user_id: String(r.user_id),
-          is_admin: !!r.is_admin
-        }
+          is_admin: !!r.is_admin,
+        },
       },
       { upsert: true }
     );
   }
   console.log(`[Migration] StaffRoles synced: ${roles.length}`);
 
-  console.log("[Migration] All Supabase text tables migrated to MongoDB successfully!");
+  // 9. doctor_profiles + doctor-signatures R2 copy
+  const docProfiles = await fetchAllFromSupabase("doctor_profiles");
+  let sigCopiedCount = 0;
+  for (const dp of docProfiles) {
+    let sigPath = dp.signature_path || "";
+    let stampPath = dp.stamp_path || "";
+    if (isR2Configured()) {
+      if (sigPath && !sigPath.startsWith("doctor-signatures/")) {
+        try {
+          const downloaded = await downloadSupabaseStorageObject("doctor-signatures", sigPath);
+          if (downloaded) {
+            const key = `doctor-signatures/${sigPath.replace(/^\/+/, "")}`;
+            await uploadToR2({ key, buffer: downloaded.buffer, contentType: downloaded.contentType });
+            sigPath = key;
+            sigCopiedCount++;
+          }
+        } catch (_e) {}
+      }
+      if (stampPath && !stampPath.startsWith("doctor-signatures/")) {
+        try {
+          const downloaded = await downloadSupabaseStorageObject("doctor-signatures", stampPath);
+          if (downloaded) {
+            const key = `doctor-signatures/${stampPath.replace(/^\/+/, "")}`;
+            await uploadToR2({ key, buffer: downloaded.buffer, contentType: downloaded.contentType });
+            stampPath = key;
+            sigCopiedCount++;
+          }
+        } catch (_e) {}
+      }
+    }
+
+    await DoctorProfile.findOneAndUpdate(
+      { user_id: String(dp.user_id) },
+      {
+        $setOnInsert: {
+          user_id: String(dp.user_id),
+          email: dp.email || `${dp.user_id}@migrated.local`,
+          full_name: dp.full_name || "Doctor",
+          designation: dp.designation || "",
+          reg_no: dp.reg_no || "",
+          signature_path: sigPath,
+          stamp_path: stampPath,
+          approved: Boolean(dp.approved),
+        },
+      },
+      { upsert: true }
+    );
+  }
+  console.log(`[Migration] DoctorProfiles synced: ${docProfiles.length} (R2 sigs copied: ${sigCopiedCount})`);
+
+  console.log("[Migration] Complete! Supabase was read-only and nothing in Supabase was modified or deleted.");
   await mongoose.disconnect();
 }
 
-migrate().catch(err => {
+migrate().catch((err) => {
   console.error("[Migration] Fatal error:", err);
   process.exit(1);
 });

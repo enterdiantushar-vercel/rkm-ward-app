@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, BedDouble, FileText, Mic, Printer, Search, Users } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { apiListPatients } from "@/lib/api";
 import { WARDS } from "@/lib/constants";
 import AppHeader from "@/components/AppHeader";
 import AuthGuard from "@/components/AuthGuard";
@@ -34,16 +34,14 @@ export default function WardPage() {
     const saved = sessionStorage.getItem("rkmWard");
     if (saved) setSelectedWard(saved);
 
-    supabase
-      .from("Patients")
-      .select("mrd,name,ward,bed_no,doctor_unit")
-      .eq("is_discharged", false)
-      .order("name", { ascending: true })
-      .then(({ data, error: err }) => {
-        if (err) setError(err.message);
-        else setPatients((data as WardPatient[]) || []);
-        setLoading(false);
-      });
+    apiListPatients({ is_discharged: false })
+      .then((rows) => {
+        setPatients((rows as WardPatient[]) || []);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Could not load ward patients.");
+      })
+      .finally(() => setLoading(false));
   }, []);
 
   const allWards = useMemo(() => {

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Clock, Download, Plus } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { apiGetEnhancementData, apiMarkEnhancement } from "@/lib/api";
 import { istTodayStr, parseUTC } from "@/lib/constants";
 import AppHeader from "@/components/AppHeader";
 import AuthGuard from "@/components/AuthGuard";
@@ -31,36 +31,24 @@ export default function EnhancementPage() {
 
   async function loadTracker() {
     setLoading(true);
-    const { data: fetchedPatients, error: pErr } = await supabase
-      .from("Patients")
-      .select("*")
-      .eq("is_discharged", false)
-      .eq("patient_category", "Medicine");
-
-    if (pErr || !fetchedPatients) {
+    const todayStr = istTodayStr();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let dataset: { patients: any[]; regPhotos: any[]; logs: any[]; dischargePhotos: any[]; todaysPhotos: any[] };
+    try {
+      dataset = await apiGetEnhancementData(todayStr);
+    } catch {
       setLoading(false);
       return;
     }
 
-    const todayStr = istTodayStr();
+    const fetchedPatients = dataset.patients || [];
     const regDateByMrd: Record<string, string> = {};
-
-    if (fetchedPatients.length > 0) {
-      const { data: regPhotos } = await supabase
-        .from("daily_photos")
-        .select("mrd, photo_date")
-        .eq("photo_type", "Registration Photos")
-        .in(
-          "mrd",
-          fetchedPatients.map((p) => p.mrd)
-        );
-      (regPhotos || []).forEach((r) => {
-        if (!r.photo_date) return;
-        if (!regDateByMrd[r.mrd] || r.photo_date < regDateByMrd[r.mrd]) {
-          regDateByMrd[r.mrd] = r.photo_date;
-        }
-      });
-    }
+    (dataset.regPhotos || []).forEach((r) => {
+      if (!r.photo_date) return;
+      if (!regDateByMrd[r.mrd] || r.photo_date < regDateByMrd[r.mrd]) {
+        regDateByMrd[r.mrd] = r.photo_date;
+      }
+    });
 
     const patients = fetchedPatients.filter((p) => {
       const regDate = regDateByMrd[p.mrd];
@@ -74,23 +62,9 @@ export default function EnhancementPage() {
       return;
     }
 
-    const [{ data: logs }, { data: dischargePhotos }, { data: todaysPhotos }] = await Promise.all([
-      supabase
-        .from("enhancement_log")
-        .select("mrd, marked_at, marked_by")
-        .in("mrd", activeMrds)
-        .order("marked_at", { ascending: true }),
-      supabase
-        .from("daily_photos")
-        .select("mrd, uploaded_at")
-        .eq("photo_type", "Discharge Photo")
-        .in("mrd", activeMrds),
-      supabase
-        .from("daily_photos")
-        .select("mrd, photo_type")
-        .in("mrd", activeMrds)
-        .eq("photo_date", todayStr)
-    ]);
+    const logs = dataset.logs || [];
+    const dischargePhotos = dataset.dischargePhotos || [];
+    const todaysPhotos = dataset.todaysPhotos || [];
 
     const dischargeMap: Record<string, string> = {};
     (dischargePhotos || []).forEach((dp) => {
@@ -199,16 +173,16 @@ export default function EnhancementPage() {
     return () => clearInterval(timer);
   }, []);
 
-  async function markEnhanced(mrd: string, email: string) {
-    const { error } = await supabase.from("enhancement_log").insert([{ mrd, marked_by: email }]);
-    if (error) {
-      alert("Error: " + error.message);
-      return;
+  async function markEnhanced(mrd: string, _email: string) {
+    try {
+      await apiMarkEnhancement(mrd);
+      loadTracker();
+    } catch (err) {
+      alert("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-    loadTracker();
   }
 
-  async function submitBackdate(mrd: string, email: string) {
+  async function submitBackdate(mrd: string, _email: string) {
     const val = backdateVal[mrd];
     if (!val) {
       setBackdateMsg({ ...backdateMsg, [mrd]: "Pick a date and time first." });
@@ -219,15 +193,16 @@ export default function EnhancementPage() {
       setBackdateMsg({ ...backdateMsg, [mrd]: "Pick a valid past date/time." });
       return;
     }
-    const { error } = await supabase.from("enhancement_log").insert([
-      { mrd, marked_by: `${email} (backdated)`, marked_at: chosen.toISOString() }
-    ]);
-    if (error) {
-      setBackdateMsg({ ...backdateMsg, [mrd]: "Error: " + error.message });
-      return;
+    try {
+      await apiMarkEnhancement(mrd, { marked_at: chosen.toISOString(), backdated: true });
+      setOpenBackdate({ ...openBackdate, [mrd]: false });
+      loadTracker();
+    } catch (err) {
+      setBackdateMsg({
+        ...backdateMsg,
+        [mrd]: "Error: " + (err instanceof Error ? err.message : String(err))
+      });
     }
-    setOpenBackdate({ ...openBackdate, [mrd]: false });
-    loadTracker();
   }
 
   const dueNow = items.filter((r) => r.status === "dueNow").sort((a, b) => a.nextDueMs - b.nextDueMs);

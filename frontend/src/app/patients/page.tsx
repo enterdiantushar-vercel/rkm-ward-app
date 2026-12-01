@@ -16,8 +16,13 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
-import { apiSyncPatientToMongo } from "@/lib/api";
+import {
+  apiCreatePatient,
+  apiGetPhotosSummary,
+  apiListDeletedArchive,
+  apiListPatients,
+  apiRestoreArchivedPatient
+} from "@/lib/api";
 import {
   DOCTOR_UNIT_GROUPS,
   doctorUnitLabel,
@@ -53,7 +58,8 @@ interface PhotoSummary {
 }
 
 interface DeletedRecord {
-  id: number;
+  _id: string;
+  id?: string | number;
   mrd: string;
   patient_name: string;
   deleted_at: string;
@@ -93,26 +99,15 @@ export default function PatientsPage() {
   const [deletedList, setDeletedList] = useState<DeletedRecord[]>([]);
   const [deletedLoading, setDeletedLoading] = useState(false);
 
-  async function loadData(userId?: string, sessionAdmin?: boolean) {
+  async function loadData(_userId?: string, sessionAdmin?: boolean) {
     setLoading(true);
-    if (sessionAdmin) {
-      setIsAdmin(true);
-    } else if (userId && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(userId)) {
-      const { data: roleRow } = await supabase
-        .from("staff_roles")
-        .select("is_admin")
-        .eq("user_id", userId)
-        .maybeSingle();
-      setIsAdmin(!!roleRow?.is_admin);
+    if (sessionAdmin !== undefined) {
+      setIsAdmin(Boolean(sessionAdmin));
     }
 
-    const { data, error } = await supabase
-      .from("Patients")
-      .select("*")
-      .order("name", { ascending: true });
-
-    if (!error && data) {
-      const sorted = (data as Patient[]).slice().sort((a, b) => {
+    try {
+      const data = await apiListPatients();
+      const sorted = ((data as Patient[]) || []).slice().sort((a, b) => {
         const ad = a.is_discharged ? 1 : 0;
         const bd = b.is_discharged ? 1 : 0;
         if (ad !== bd) return ad - bd;
@@ -122,14 +117,14 @@ export default function PatientsPage() {
 
       const activeMrds = sorted.filter((p) => !p.is_discharged).map((p) => p.mrd);
       if (activeMrds.length > 0) {
-        const { data: phData } = await supabase
-          .from("daily_photos")
-          .select("mrd, photo_type, photo_date, uploaded_at")
-          .in("mrd", activeMrds);
+        const phData = await apiGetPhotosSummary(activeMrds);
         setPhotos((phData as PhotoSummary[]) || []);
       } else {
         setPhotos([]);
       }
+    } catch {
+      setPatients([]);
+      setPhotos([]);
     }
     setLoading(false);
   }
@@ -190,13 +185,13 @@ export default function PatientsPage() {
       is_discharged: false
     };
 
-    const { error } = await supabase.from("Patients").insert([payload]);
-    if (error) {
-      setAddMsg("Error: " + error.message);
+    try {
+      await apiCreatePatient(payload);
+    } catch (err) {
+      setAddMsg("Error: " + (err instanceof Error ? err.message : String(err)));
       return;
     }
 
-    apiSyncPatientToMongo(payload);
     setAddMsg("Patient added successfully.");
     setNewMrd("");
     setNewPmjay("");
@@ -321,24 +316,27 @@ export default function PatientsPage() {
   async function openDeletedModal() {
     setShowDeletedModal(true);
     setDeletedLoading(true);
-    const { data, error } = await supabase
-      .from("deleted_patients_archive")
-      .select("id, mrd, patient_name, deleted_at, deleted_by")
-      .order("deleted_at", { ascending: false });
-
-    if (!error && data) {
+    try {
+      const data = await apiListDeletedArchive();
       const now = Date.now();
       const WEEK = 7 * 24 * 3600 * 1000;
-      setDeletedList((data as DeletedRecord[]).filter((r) => now - new Date(r.deleted_at).getTime() < WEEK));
+      setDeletedList(
+        ((data as DeletedRecord[]) || []).filter(
+          (r) => now - new Date(r.deleted_at).getTime() < WEEK
+        )
+      );
+    } catch {
+      setDeletedList([]);
     }
     setDeletedLoading(false);
   }
 
-  async function restoreDeleted(archiveId: number) {
+  async function restoreDeleted(archiveId: string | number) {
     if (!confirm("Restore this patient and all their data?")) return;
-    const { error } = await supabase.rpc("admin_restore_patient", { p_archive_id: archiveId });
-    if (error) {
-      alert("Could not restore: " + error.message);
+    try {
+      await apiRestoreArchivedPatient(String(archiveId));
+    } catch (err) {
+      alert("Could not restore: " + (err instanceof Error ? err.message : String(err)));
       return;
     }
     alert("Patient restored.");
@@ -910,12 +908,13 @@ function PatientsInner(props: any) {
               ) : (
                 <div className="divide-y divide-slate-100">
                   {props.deletedList.map((r: DeletedRecord) => {
+                    const rowId = r._id || r.id || r.mrd;
                     const daysLeft = Math.max(
                       0,
                       Math.ceil((7 * 24 * 3600 * 1000 - (Date.now() - new Date(r.deleted_at).getTime())) / 86400000)
                     );
                     return (
-                      <div key={r.id} className="flex items-center justify-between gap-4 py-3">
+                      <div key={String(rowId)} className="flex items-center justify-between gap-4 py-3">
                         <div>
                           <div className="text-sm font-bold text-slate-900">
                             {r.patient_name} <span className="font-mono text-xs font-normal text-slate-500">(MRD: {r.mrd})</span>
@@ -927,7 +926,7 @@ function PatientsInner(props: any) {
                         </div>
                         <button
                           type="button"
-                          onClick={() => props.restoreDeleted(r.id)}
+                          onClick={() => props.restoreDeleted(rowId)}
                           className="btn-teal py-1.5 text-xs"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />

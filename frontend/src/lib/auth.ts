@@ -1,5 +1,3 @@
-import { supabase } from "./supabase";
-
 const TOKEN_KEY = "rkmsp_auth_token";
 const REFRESH_KEY = "rkmsp_auth_refresh";
 const USER_KEY = "rkmsp_auth_user";
@@ -174,9 +172,4 @@ export async function logoutAuth() {
     }
   }
   clearAuth();
-  try {
-    await supabase.auth.signOut();
-  } catch {
-    // ignore
-  }
 }

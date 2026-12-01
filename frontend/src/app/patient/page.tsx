@@ -20,12 +20,19 @@ import {
   Upload,
   X
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import {
+  apiArchivePatient,
+  apiConvertCategory,
+  apiCorrectMrd,
+  apiGetPatient,
+  apiGetPatientHistories,
+  apiGetPatientPhotos,
   apiGetSignedUrl,
+  apiMarkEnhancement,
+  apiMovePatientPhoto,
   apiRecordDailyPhoto,
   apiRecordWardHistory,
-  apiSyncPatientToMongo,
+  apiUpdatePatient,
   apiUploadStorage
 } from "@/lib/api";
 import {
@@ -165,61 +172,42 @@ function PatientDetailContent({
   }
 
   async function loadPhotos() {
-    const { data, error } = await supabase
-      .from("daily_photos")
-      .select("*")
-      .eq("mrd", mrd)
-      .order("uploaded_at", { ascending: true });
-
-    if (error || !data) return;
-    const list = data as PhotoEntry[];
-    for (const e of list) {
-      if (e.photo_url) {
-        try {
-          const folder = e.photo_url.substring(0, e.photo_url.lastIndexOf("/"));
-          const file = e.photo_url.substring(e.photo_url.lastIndexOf("/") + 1);
-          const { data: meta } = await supabase.storage
-            .from("patient-photos")
-            .list(folder, { search: file });
-          const sz = meta?.[0]?.metadata?.size || 0;
-          e._fileSize = sz;
-          e._fileSizeFormatted = sz > 0 ? `${(sz / (1024 * 1024)).toFixed(2)} MB` : "";
-        } catch {
-          e._fileSize = 0;
-        }
-      }
+    try {
+      const list = await apiGetPatientPhotos(mrd);
+      setPhotos([...((list as PhotoEntry[]) || [])]);
+    } catch {
+      // keep existing photos on transient error
     }
-    setPhotos([...list]);
   }
 
   async function loadHistories() {
-    const [{ data: wh }, { data: ch }, { data: lr }] = await Promise.all([
-      supabase.from("ward_history").select("*").eq("mrd", mrd).order("changed_at", { ascending: false }),
-      supabase.from("category_history").select("*").eq("mrd", mrd).order("changed_at", { ascending: false }),
-      supabase.from("los_reference").select("code, package_name, los_days, los_display").order("code", { ascending: true })
-    ]);
-    setWardHistory(wh || []);
-    setCatHistory(ch || []);
-    setLosRefs((lr as LosRef[]) || []);
+    try {
+      const res = await apiGetPatientHistories(mrd);
+      setWardHistory(res.wardHistory || []);
+      setCatHistory(res.categoryHistory || []);
+      setLosRefs((res.losRefs as LosRef[]) || []);
+    } catch {
+      // ignore
+    }
   }
 
   async function loadEnhancement(p: PatientRecord) {
     if (p.is_discharged || p.patient_category !== "Medicine") return;
-    const { data } = await supabase
-      .from("enhancement_log")
-      .select("marked_at, marked_by")
-      .eq("mrd", mrd)
-      .order("marked_at", { ascending: false })
-      .limit(1);
-
-    if (data && data.length > 0) {
-      const last = parseUTC(data[0].marked_at);
-      const nextDue = new Date(last.getTime() + 48 * 3600 * 1000);
-      setEnhNextDue(nextDue);
-      setEnhStatus(
-        `Last enhanced: ${last.toLocaleString("en-GB", { timeZone: "Asia/Kolkata" })} by ${data[0].marked_by} | Next due: ${nextDue.toLocaleString("en-GB", { timeZone: "Asia/Kolkata" })}`
-      );
-    } else {
+    try {
+      const res = await apiGetPatientHistories(mrd);
+      const logs = res.enhancementLogs || [];
+      if (logs.length > 0) {
+        const last = parseUTC(logs[0].marked_at);
+        const nextDue = new Date(last.getTime() + 48 * 3600 * 1000);
+        setEnhNextDue(nextDue);
+        setEnhStatus(
+          `Last enhanced: ${last.toLocaleString("en-GB", { timeZone: "Asia/Kolkata" })} by ${logs[0].marked_by} | Next due: ${nextDue.toLocaleString("en-GB", { timeZone: "Asia/Kolkata" })}`
+        );
+      } else {
+        setEnhNextDue(null);
+        setEnhStatus("Never enhanced.");
+      }
+    } catch {
       setEnhNextDue(null);
       setEnhStatus("Never enhanced.");
     }
@@ -245,17 +233,6 @@ function PatientDetailContent({
             file_type: "pdf",
             geo_location: item.geoStoreText
           });
-          await supabase.from("daily_photos").insert([
-            {
-              mrd: item.mrd,
-              photo_date: item.photoDate,
-              photo_type: item.slotType,
-              photo_url: uploaded.path,
-              file_type: "pdf",
-              geo_location: item.geoStoreText,
-              uploaded_by: item.uploadedBy
-            }
-          ]);
           if (item.id !== undefined) await queueDelete(item.id);
         } catch (err) {
           if (looksLikeNetworkFailure(err)) break;
@@ -276,33 +253,28 @@ function PatientDetailContent({
 
     async function init() {
       setLoading(true);
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(userId);
-      const [roleRes, ptRes] = await Promise.all([
-        isUuid
-          ? supabase.from("staff_roles").select("is_admin").eq("user_id", userId).maybeSingle()
-          : Promise.resolve({ data: null }),
-        supabase.from("Patients").select("*").eq("mrd", mrd).single()
-      ]);
+      setIsAdmin(sessionIsAdmin);
+      try {
+        const pt = await apiGetPatient(mrd);
+        if (!pt) {
+          setLoading(false);
+          return;
+        }
+        const p = pt as PatientRecord;
+        setPatient(p);
+        setEditWard(p.ward || "");
+        setEditBed(p.bed_no || "");
+        setEditUnit(p.doctor_unit || "");
+        setEditLos(p.los_days ? String(p.los_days) : "");
+        setAdminName(p.name || "");
+        setAdminPmjay(p.pmjay_id || "");
 
-      setIsAdmin(sessionIsAdmin || !!roleRes.data?.is_admin);
-      const { data: pt, error } = ptRes;
-      if (error || !pt) {
+        await Promise.all([loadPhotos(), loadHistories(), loadEnhancement(p), refreshOfflineBanner()]);
         setLoading(false);
-        return;
+        flushQueue();
+      } catch {
+        setLoading(false);
       }
-
-      const p = pt as PatientRecord;
-      setPatient(p);
-      setEditWard(p.ward || "");
-      setEditBed(p.bed_no || "");
-      setEditUnit(p.doctor_unit || "");
-      setEditLos(p.los_days ? String(p.los_days) : "");
-      setAdminName(p.name || "");
-      setAdminPmjay(p.pmjay_id || "");
-
-      await Promise.all([loadPhotos(), loadHistories(), loadEnhancement(p), refreshOfflineBanner()]);
-      setLoading(false);
-      flushQueue();
     }
 
     init();
@@ -408,35 +380,6 @@ function PatientDetailContent({
         geo_location: geoText
       });
 
-      const { error: insErr } = await supabase.from("daily_photos").insert([
-        {
-          mrd,
-          photo_date: today,
-          photo_type: slotType,
-          photo_url: uploadedPath,
-          file_type: "pdf",
-          geo_location: geoText,
-          uploaded_by: email
-        }
-      ]);
-      if (insErr) {
-        if (looksLikeNetworkFailure(insErr)) {
-          await queueAdd({
-            mrd,
-            slotType,
-            photoDate: today,
-            geoStoreText: geoText,
-            uploadedBy: email,
-            blob,
-            createdAt: new Date().toISOString()
-          });
-          await refreshOfflineBanner();
-          return { ok: true, queued: true };
-        }
-        alert("Save failed: " + insErr.message);
-        return { ok: false, queued: false };
-      }
-
       await loadPhotos();
       return { ok: true, queued: false };
     } catch (err) {
@@ -523,22 +466,24 @@ function PatientDetailContent({
     }
   }
 
+  function normalizeR2Key(path: string) {
+    if (
+      path.startsWith("patient-photos/") ||
+      path.startsWith("clinical-pdfs/") ||
+      path.startsWith("diagnostics/")
+    ) {
+      return path;
+    }
+    return `patient-photos/${path.replace(/^\/+/, "")}`;
+  }
+
   async function openInModal(path: string) {
     try {
-      if (path.startsWith("patient-photos/") || path.startsWith("clinical-pdfs/") || path.startsWith("diagnostics/")) {
-        const res = await apiGetSignedUrl(path, 300);
-        setPreviewUrl(res.signedUrl);
-        return;
-      }
-    } catch {
-      // fallback to legacy Supabase signed url below
+      const res = await apiGetSignedUrl(normalizeR2Key(path), 300);
+      setPreviewUrl(res.signedUrl);
+    } catch (err) {
+      alert("Could not open file: " + (err instanceof Error ? err.message : String(err)));
     }
-    const { data, error } = await supabase.storage.from("patient-photos").createSignedUrl(path, 300);
-    if (error || !data) {
-      alert("Could not open file: " + (error ? error.message : "unknown error"));
-      return;
-    }
-    setPreviewUrl(data.signedUrl);
   }
 
   async function downloadFile(entry: PhotoEntry) {
@@ -552,30 +497,15 @@ function PatientDetailContent({
 
     const fileName = `${displayType} ${dayNum}`.replace(/[\\/:*?"<>|]/g, "").trim() + ".pdf";
     try {
-      if (
-        entry.photo_url.startsWith("patient-photos/") ||
-        entry.photo_url.startsWith("clinical-pdfs/") ||
-        entry.photo_url.startsWith("diagnostics/")
-      ) {
-        const res = await apiGetSignedUrl(entry.photo_url, 300);
-        const link = document.createElement("a");
-        link.href = res.signedUrl;
-        link.download = fileName;
-        link.target = "_blank";
-        link.click();
-        return;
-      }
-    } catch {
-      // fallback to legacy Supabase signed url
+      const res = await apiGetSignedUrl(normalizeR2Key(entry.photo_url), 300);
+      const link = document.createElement("a");
+      link.href = res.signedUrl;
+      link.download = fileName;
+      link.target = "_blank";
+      link.click();
+    } catch (err) {
+      alert("Could not download file: " + (err instanceof Error ? err.message : String(err)));
     }
-    const { data, error } = await supabase.storage
-      .from("patient-photos")
-      .createSignedUrl(entry.photo_url, 300, { download: fileName });
-    if (error || !data) {
-      alert("Could not download file: " + (error ? error.message : "unknown error"));
-      return;
-    }
-    window.open(data.signedUrl, "_blank");
   }
 
   async function saveLocation() {
@@ -589,37 +519,22 @@ function PatientDetailContent({
     };
     if (patient.patient_category !== "Medicine") update.los_days = newLos;
 
-    const { error } = await supabase.from("Patients").update(update).eq("mrd", mrd);
-    if (error) {
-      setEditMsg("Error: " + error.message);
-      return;
-    }
-
-    if ((patient.ward || "") !== editWard || (patient.bed_no || "") !== editBed.trim()) {
-      await apiRecordWardHistory(mrd, {
-        from_ward: patient.ward || null,
-        from_bed: patient.bed_no || null,
-        to_ward: editWard,
-        to_bed: editBed.trim(),
-        effective_date: today
-      });
-      await supabase.from("ward_history").insert([
-        {
-          mrd,
+    try {
+      const updated = await apiUpdatePatient(mrd, update);
+      if ((patient.ward || "") !== editWard || (patient.bed_no || "") !== editBed.trim()) {
+        await apiRecordWardHistory(mrd, {
           old_ward: patient.ward || "",
           old_bed: patient.bed_no || "",
           new_ward: editWard,
-          new_bed: editBed.trim(),
-          changed_by: email
-        }
-      ]);
+          new_bed: editBed.trim()
+        });
+      }
+      setPatient(updated as PatientRecord);
+      setEditMsg("Saved.");
+      loadHistories();
+    } catch (err) {
+      setEditMsg("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-
-    const updated = { ...patient, ...update };
-    setPatient(updated);
-    apiSyncPatientToMongo(updated);
-    setEditMsg("Saved.");
-    loadHistories();
   }
 
   async function savePmjay() {
@@ -627,18 +542,13 @@ function PatientDetailContent({
       setPmjayMsg("Enter a PMJAY ID.");
       return;
     }
-    const { error } = await supabase
-      .from("Patients")
-      .update({ pmjay_id: pmjayInput.trim() })
-      .eq("mrd", mrd);
-    if (error) {
-      setPmjayMsg("Error: " + error.message);
-      return;
+    try {
+      const updated = await apiUpdatePatient(mrd, { pmjay_id: pmjayInput.trim() });
+      setPatient(updated as PatientRecord);
+      setPmjayMsg("Saved.");
+    } catch (err) {
+      setPmjayMsg("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-    const updated = { ...patient, pmjay_id: pmjayInput.trim() };
-    setPatient(updated);
-    apiSyncPatientToMongo(updated);
-    setPmjayMsg("Saved.");
   }
 
   async function saveAdminEdits() {
@@ -646,18 +556,16 @@ function PatientDetailContent({
       setAdminMsg("Name cannot be empty.");
       return;
     }
-    const { error } = await supabase
-      .from("Patients")
-      .update({ name: adminName.trim(), pmjay_id: adminPmjay.trim() || null })
-      .eq("mrd", mrd);
-    if (error) {
-      setAdminMsg("Error: " + error.message);
-      return;
+    try {
+      const updated = await apiUpdatePatient(mrd, {
+        name: adminName.trim(),
+        pmjay_id: adminPmjay.trim() || null
+      });
+      setPatient(updated as PatientRecord);
+      setAdminMsg("Saved.");
+    } catch (err) {
+      setAdminMsg("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-    const updated = { ...patient, name: adminName.trim(), pmjay_id: adminPmjay.trim() || null };
-    setPatient(updated);
-    apiSyncPatientToMongo(updated);
-    setAdminMsg("Saved.");
   }
 
   async function correctMrd() {
@@ -666,34 +574,31 @@ function PatientDetailContent({
       return;
     }
     if (!confirm(`Change MRD from ${mrd} to ${adminNewMrd.trim()}?`)) return;
-    const { error } = await supabase.rpc("correct_mrd", {
-      old_mrd: mrd,
-      new_mrd: adminNewMrd.trim()
-    });
-    if (error) {
-      setMrdMsg("Error: " + error.message);
-      return;
+    try {
+      await apiCorrectMrd(mrd, adminNewMrd.trim());
+      alert("MRD corrected. Reloading.");
+      router.replace(`/patient?mrd=${encodeURIComponent(adminNewMrd.trim())}`);
+    } catch (err) {
+      setMrdMsg("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-    alert("MRD corrected. Reloading.");
-    router.replace(`/patient?mrd=${encodeURIComponent(adminNewMrd.trim())}`);
   }
 
   async function deletePatient() {
     const typed = prompt(
-      `This deletes ALL data for this patient.\nAdmin can restore it for 7 days.\n\nType the MRD (${mrd}) to confirm:`
+      `This moves this patient out of active census.\nAdmin can restore it for 7 days (all R2 files & records stay preserved).\n\nType the MRD (${mrd}) to confirm:`
     );
     if (typed === null) return;
     if (typed.trim() !== String(mrd)) {
       alert("MRD did not match.");
       return;
     }
-    const { error } = await supabase.rpc("admin_delete_patient", { p_mrd: mrd });
-    if (error) {
-      alert("Error: " + error.message);
-      return;
+    try {
+      await apiArchivePatient(mrd);
+      alert("Patient archived (restorable for 7 days from Recently Deleted).");
+      router.push("/patients");
+    } catch (err) {
+      alert("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-    alert("Patient deleted (restorable for 7 days from Recently Deleted).");
-    router.push("/patients");
   }
 
   async function convertCategory() {
@@ -703,43 +608,31 @@ function PatientDetailContent({
       return;
     }
     if (!confirm(`Convert from ${patient.patient_category} to ${convertTarget}?`)) return;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const update: Record<string, any> = { patient_category: convertTarget };
-    if (convertTarget !== "Medicine") {
-      update.los_days = convertLos ? parseInt(convertLos, 10) : null;
-      update.los_start_date = today;
-    } else {
-      update.los_days = null;
-      update.los_start_date = null;
+    const losDays =
+      convertTarget !== "Medicine" && convertLos ? parseInt(convertLos, 10) : null;
+    try {
+      const updated = await apiConvertCategory(mrd, {
+        patient_category: convertTarget,
+        los_days: losDays,
+        los_start_date: convertTarget !== "Medicine" ? today : null
+      });
+      setPatient(updated as PatientRecord);
+      setConvertMsg("Converted.");
+      loadHistories();
+    } catch (err) {
+      setConvertMsg("Error: " + (err instanceof Error ? err.message : String(err)));
     }
-
-    const { error } = await supabase.from("Patients").update(update).eq("mrd", mrd);
-    if (error) {
-      setConvertMsg("Error: " + error.message);
-      return;
-    }
-    await supabase.from("category_history").insert([
-      { mrd, old_category: patient.patient_category, new_category: convertTarget, changed_by: email }
-    ]);
-    const updated = { ...patient, ...update };
-    setPatient(updated);
-    apiSyncPatientToMongo(updated);
-    setConvertMsg("Converted.");
-    loadHistories();
   }
 
-  async function adminMoveCapture(id: number, currentType: string) {
-    const newType = moveTargets[id] || slotTypes.concat(["Discharge Photo"]).find((t) => t !== currentType);
+  async function adminMoveCapture(id: number | string, currentType: string) {
+    const newType = moveTargets[Number(id)] || moveTargets[id as unknown as number] || slotTypes.concat(["Discharge Photo"]).find((t) => t !== currentType);
     if (!newType || !confirm(`Move this capture to "${newType}"?`)) return;
-    const { error } = await supabase.from("daily_photos").update({ photo_type: newType }).eq("id", id);
-    if (error) alert("Could not move: " + error.message);
-    else await loadPhotos();
-  }
-
-  async function adminDeleteCapture(_id: number, _path: string | null) {
-    alert(
-      "Medical-legal immutability enabled: uploaded patient documents cannot be deleted. Use the slot selector to re-categorize if misplaced."
-    );
+    try {
+      await apiMovePatientPhoto(mrd, String(id), newType);
+      await loadPhotos();
+    } catch (err) {
+      alert("Could not move: " + (err instanceof Error ? err.message : String(err)));
+    }
   }
 
   async function markEnhanced() {
@@ -753,27 +646,26 @@ function PatientDetailContent({
       )
         return;
     }
-    const { error } = await supabase.from("enhancement_log").insert([{ mrd, marked_by: email }]);
-    if (error) alert("Error: " + error.message);
-    else if (patient) {
-      await loadEnhancement(patient);
-      alert("Marked as enhanced.");
+    try {
+      await apiMarkEnhancement(mrd);
+      if (patient) {
+        await loadEnhancement(patient);
+        alert("Marked as enhanced.");
+      }
+    } catch (err) {
+      alert("Error: " + (err instanceof Error ? err.message : String(err)));
     }
   }
 
   async function markDischarged() {
     if (!confirm("Mark this patient as discharged?")) return;
-    const { error } = await supabase
-      .from("Patients")
-      .update({ is_discharged: true, discharged_date: today })
-      .eq("mrd", mrd);
-    if (error) {
-      alert("Failed: " + error.message);
-      return;
+    try {
+      await apiUpdatePatient(mrd, { is_discharged: true, discharged_date: today });
+      alert("Patient marked as discharged.");
+      router.push("/patients");
+    } catch (err) {
+      alert("Failed: " + (err instanceof Error ? err.message : String(err)));
     }
-    if (patient) apiSyncPatientToMongo({ ...patient, is_discharged: true, discharged_date: today });
-    alert("Patient marked as discharged.");
-    router.push("/patients");
   }
 
   function renderEntryList(entries: PhotoEntry[]) {
@@ -830,13 +722,9 @@ function PatientDetailContent({
               >
                 Move
               </button>
-              <button
-                type="button"
-                onClick={() => adminDeleteCapture(e.id, e.photo_url)}
-                className="btn-danger px-2 py-1 text-[11px]"
-              >
-                Delete
-              </button>
+              <span className="text-[10px] font-medium text-slate-400">
+                Immutable archive (no delete)
+              </span>
             </div>
           )}
         </div>

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Printer } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { apiListPatients } from "@/lib/api";
 import { istTodayStr } from "@/lib/constants";
 import AppHeader from "@/components/AppHeader";
 import AuthGuard from "@/components/AuthGuard";
@@ -26,16 +26,16 @@ export default function WardListPage() {
 
   useEffect(() => {
     setGeneratedAt(new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }));
-    supabase
-      .from("Patients")
-      .select("*")
-      .eq("is_discharged", false)
-      .order("ward", { ascending: true })
-      .order("name", { ascending: true })
-      .then(({ data }) => {
-        setPatients((data as PatientRow[]) || []);
-        setLoading(false);
-      });
+    apiListPatients({ is_discharged: false })
+      .then((rows) => {
+        const sorted = ((rows as PatientRow[]) || []).slice().sort((a, b) => {
+          const w = (a.ward || "").localeCompare(b.ward || "");
+          return w !== 0 ? w : (a.name || "").localeCompare(b.name || "");
+        });
+        setPatients(sorted);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
   const grouped = useMemo(() => {

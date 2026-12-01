@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import { getStoredAuth, logoutAuth, refreshMongoSession, verifyServerSession } from "@/lib/auth";
 
 export interface GuardSession {
@@ -56,22 +55,6 @@ export default function AuthGuard({ children }: AuthGuardProps) {
           fullName: serverUser.fullName || serverUser.email,
           roles: serverUser.roles || [serverUser.role],
           otpVerified: Boolean(serverUser.otpVerified)
-        });
-        setChecking(false);
-        resetTimer();
-        return;
-      }
-
-      // Fallback check for any active Supabase session
-      const { data } = await supabase.auth.getSession();
-      if (data.session) {
-        setSessionInfo({
-          userId: data.session.user.id,
-          email: data.session.user.email || "",
-          isAdmin: false,
-          fullName: data.session.user.email || "",
-          roles: ["doctor"],
-          otpVerified: false
         });
         setChecking(false);
         resetTimer();

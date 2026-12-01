@@ -15,11 +15,12 @@ import {
   Square,
   User
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import {
+  apiListPatients,
   apiSaveChartToMongo,
   apiSort,
   apiTranscribe,
+  apiUpdatePatient,
   apiUploadStorage
 } from "@/lib/api";
 import { ADULT_SECTIONS, istTodayStr, NICU_SECTIONS } from "@/lib/constants";
@@ -118,19 +119,18 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
     };
     img.src = "/icons/icon-192.png";
 
-    supabase
-      .from("Patients")
-      .select("*")
-      .eq("is_discharged", false)
-      .order("ward", { ascending: true })
-      .order("name", { ascending: true })
-      .then(({ data }) => {
-        const rows = (data as PatientFull[]) || [];
+    apiListPatients({ is_discharged: false })
+      .then((data) => {
+        const rows = ((data as PatientFull[]) || []).slice().sort((a, b) => {
+          const w = (a.ward || "").localeCompare(b.ward || "");
+          return w !== 0 ? w : (a.name || "").localeCompare(b.name || "");
+        });
         setPatients(rows);
         if (queryMrd && rows.some((p) => String(p.mrd) === queryMrd)) {
           setSelectedMrd(queryMrd);
         }
-      });
+      })
+      .catch(() => {});
   }, [queryMrd]);
 
   const currentPatient = useMemo(
@@ -499,11 +499,13 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
       }
 
       if (Object.keys(demoUpdate).length > 0) {
-        const { error: pErr } = await supabase
-          .from("Patients")
-          .update(demoUpdate)
-          .eq("mrd", currentPatient.mrd);
-        if (pErr) warnMsg += `Demographics save warning: ${pErr.message}. `;
+        try {
+          await apiUpdatePatient(String(currentPatient.mrd), demoUpdate);
+        } catch (pErr) {
+          warnMsg += `Demographics save warning: ${
+            pErr instanceof Error ? pErr.message : String(pErr)
+          }. `;
+        }
       }
 
       const chartDataPayload = {
@@ -511,17 +513,6 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         current_weight: currentWeight.trim(),
         chart_type: template
       };
-
-      const { error: chartErr } = await supabase.from("nicu_charts").insert([
-        {
-          mrd: String(currentPatient.mrd),
-          chart_date: chartDate,
-          data: chartDataPayload,
-          signed_by: signature.name.trim() || null,
-          author_email: email
-        }
-      ]);
-      if (chartErr) warnMsg += `Chart table notice: ${chartErr.message}. `;
 
       const mergedPatient = {
         ...currentPatient,
@@ -557,32 +548,18 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         });
         uploadedPath = upRes.path;
         storageProvider = upRes.provider;
-
-        await supabase
-          .from("daily_photos")
-          .insert([
-            {
-              mrd: currentPatient.mrd,
-              photo_date: chartDate,
-              photo_type: "IPD Chart",
-              photo_url: uploadedPath,
-              file_type: "pdf",
-              geo_location: "",
-              uploaded_by: email
-            }
-          ]);
       } catch (uploadErr) {
         warnMsg += `PDF upload failed: ${
           uploadErr instanceof Error ? uploadErr.message : String(uploadErr)
         }. `;
       }
 
-      // Sync text data + signed path to MongoDB
+      // Save text data + R2 path to MongoDB (also records IPD Chart in DailyPhoto)
       await apiSaveChartToMongo({
         mrd: String(currentPatient.mrd),
         chart_date: chartDate,
         chart_type: template,
-        data: fields,
+        data: chartDataPayload,
         raw_dictation: dictation,
         signed_by: signature.name.trim() || null,
         pdf_storage_path: uploadedPath,
@@ -598,7 +575,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
 
       setSaveStatus({
         type: warnMsg ? "err" : "ok",
-        text: warnMsg || "Clinical note saved to Supabase & MongoDB, attached to IPD Chart, and PDF downloaded."
+        text: warnMsg || "Clinical note saved to MongoDB, PDF stored privately in Cloudflare R2, and downloaded."
       });
     } catch (e) {
       setSaveStatus({

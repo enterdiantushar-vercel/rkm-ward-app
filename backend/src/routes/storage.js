@@ -1,6 +1,7 @@
 const express = require("express");
 const config = require("../config/env");
 const { requireAuth } = require("../middleware/auth");
+const RolePolicy = require("../models/RolePolicy");
 const { recordAudit } = require("../services/auditService");
 const {
   isR2Configured,
@@ -198,6 +199,32 @@ router.post("/signed-url", requireAuth, async (req, res, next) => {
     const safeKey = sanitizeStorageKey(req.body?.path || req.body?.key);
     if (!safeKey) {
       return res.status(400).json({ error: "Invalid or missing storage path." });
+    }
+
+    // Rule D2: Private doctor signatures/stamps readable only by owner or admin
+    if (!assertSignatureOwnership(safeKey, req.user)) {
+      return res.status(403).json({
+        error: "Signature files are private and can only be read by the owning doctor or an administrator.",
+      });
+    }
+
+    // Rule D1: Enforce module RolePolicy before issuing signed URLs for clinical files
+    if (!req.user.is_admin && !safeKey.startsWith("doctor-signatures/")) {
+      const targetModule = safeKey.startsWith("diagnostics/")
+        ? "diagnostic"
+        : safeKey.startsWith("clinical-pdfs/")
+          ? "ward"
+          : "patient";
+      const policy = await RolePolicy.findOne({ module: targetModule }).lean();
+      if (policy?.allowedRoles?.length) {
+        const userRoles = req.user.roles || [];
+        const allowed = userRoles.some((r) => policy.allowedRoles.includes(r));
+        if (!allowed) {
+          return res.status(403).json({
+            error: `Access denied for ${targetModule} files.`,
+          });
+        }
+      }
     }
 
     const requestedProvider = req.body?.provider;

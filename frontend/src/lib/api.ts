@@ -1,13 +1,25 @@
-import { supabase } from "./supabase";
 import { getStoredAuth } from "./auth";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 export async function getToken(): Promise<string> {
   const stored = getStoredAuth();
-  if (stored?.token) return stored.token;
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token || "";
+  return stored?.token || "";
+}
+
+export async function apiFetchAuthed(path: string, init?: RequestInit) {
+  const token = await getToken();
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+      Authorization: `Bearer ${token}`
+    }
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
 }
 
 export async function apiTranscribe(
@@ -22,19 +34,11 @@ export async function apiTranscribe(
   },
   signal?: AbortSignal
 ) {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}/api/transcribe`, {
+  return apiFetchAuthed("/api/transcribe", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`
-    },
     body: JSON.stringify(payload),
     signal
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Transcription failed");
-  return data;
 }
 
 export async function apiSort(
@@ -45,19 +49,11 @@ export async function apiSort(
   },
   signal?: AbortSignal
 ) {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}/api/sort`, {
+  return apiFetchAuthed("/api/sort", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`
-    },
     body: JSON.stringify(payload),
     signal
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "AI sorting failed");
-  return data;
 }
 
 export async function apiUploadStorage(params: {
@@ -89,20 +85,10 @@ export async function apiGetSignedUrl(
   expiresIn = 300,
   provider?: "r2" | "supabase"
 ): Promise<{ signedUrl: string; provider: string; path: string }> {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}/api/storage/signed-url`, {
+  return apiFetchAuthed("/api/storage/signed-url", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`
-    },
     body: JSON.stringify({ path, expiresIn, provider })
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to generate signed URL");
-  }
-  return data;
 }
 
 export async function apiSaveChartToMongo(payload: {
@@ -116,37 +102,74 @@ export async function apiSaveChartToMongo(payload: {
   storage_provider?: "r2" | "supabase";
   corrected_from_id?: string | null;
 }) {
-  try {
-    const token = await getToken();
-    const res = await fetch(`${API_BASE}/api/charts`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    });
-    return await res.json().catch(() => null);
-  } catch {
-    return null;
+  return apiFetchAuthed("/api/charts", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function apiListPatients(params?: {
+  is_discharged?: boolean;
+  category?: string;
+  mrd?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.is_discharged !== undefined) {
+    qs.set("is_discharged", String(params.is_discharged));
   }
+  if (params?.category) qs.set("category", params.category);
+  if (params?.mrd) qs.set("mrd", params.mrd);
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await apiFetchAuthed(`/api/patients${query}`);
+  return data.patients || [];
+}
+
+export async function apiGetPatient(mrd: string) {
+  const data = await apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}`);
+  return data.patient;
+}
+
+export async function apiCreatePatient(payload: Record<string, unknown>) {
+  const data = await apiFetchAuthed("/api/patients", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+  return data.patient;
+}
+
+export async function apiUpdatePatient(mrd: string, payload: Record<string, unknown>) {
+  const data = await apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload)
+  });
+  return data.patient;
 }
 
 export async function apiSyncPatientToMongo(patient: Record<string, unknown>) {
   try {
-    const token = await getToken();
-    const res = await fetch(`${API_BASE}/api/patients/sync`, {
+    const data = await apiFetchAuthed("/api/patients/sync", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify(patient)
     });
-    return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
-  } catch {
-    return { ok: false, status: 0, data: {} };
+    return { ok: true, status: 200, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 403,
+      data: { error: err instanceof Error ? err.message : "Sync failed" }
+    };
   }
+}
+
+export async function apiGetPhotosSummary(mrds?: string[]) {
+  const qs = mrds && mrds.length ? `?mrds=${encodeURIComponent(mrds.join(","))}` : "";
+  const data = await apiFetchAuthed(`/api/patients/photos-summary${qs}`);
+  return data.photos || [];
+}
+
+export async function apiGetPatientPhotos(mrd: string) {
+  const data = await apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/photos`);
+  return data.photos || [];
 }
 
 export async function apiRecordDailyPhoto(
@@ -159,53 +182,100 @@ export async function apiRecordDailyPhoto(
     geo_location?: string;
   }
 ) {
-  try {
-    const token = await getToken();
-    await fetch(`${API_BASE}/api/patients/${encodeURIComponent(mrd)}/photos`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    });
-  } catch {
-    // Non-blocking audit sync
-  }
+  const data = await apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/photos`, {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+  return data.photo;
+}
+
+export async function apiMovePatientPhoto(mrd: string, photoId: string, photo_type: string) {
+  const data = await apiFetchAuthed(
+    `/api/patients/${encodeURIComponent(mrd)}/photos/${encodeURIComponent(photoId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ photo_type })
+    }
+  );
+  return data.photo;
+}
+
+export async function apiGetPatientHistories(mrd: string) {
+  return apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/histories`);
 }
 
 export async function apiRecordWardHistory(
   mrd: string,
   payload: {
-    from_ward: string | null;
-    from_bed: string | null;
-    to_ward: string;
-    to_bed: string;
-    effective_date: string;
+    old_ward?: string | null;
+    old_bed?: string | null;
+    new_ward: string;
+    new_bed: string;
+    from_ward?: string | null;
+    from_bed?: string | null;
+    to_ward?: string;
+    to_bed?: string;
+    effective_date?: string;
   }
 ) {
-  try {
-    const token = await getToken();
-    await fetch(`${API_BASE}/api/patients/${encodeURIComponent(mrd)}/ward-history`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    });
-  } catch {
-    // Non-blocking audit sync
-  }
+  return apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/ward-history`, {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function apiConvertCategory(
+  mrd: string,
+  payload: { patient_category: string; los_days?: number | null; los_start_date?: string | null }
+) {
+  const data = await apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/convert-category`, {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+  return data.patient;
+}
+
+export async function apiCorrectMrd(mrd: string, newMrd: string) {
+  return apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/correct-mrd`, {
+    method: "POST",
+    body: JSON.stringify({ newMrd })
+  });
+}
+
+export async function apiArchivePatient(mrd: string) {
+  return apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/archive`, {
+    method: "POST"
+  });
+}
+
+export async function apiListDeletedArchive() {
+  const data = await apiFetchAuthed("/api/patients/deleted-archive");
+  return data.records || [];
+}
+
+export async function apiRestoreArchivedPatient(archiveId: string) {
+  return apiFetchAuthed(`/api/patients/restore/${encodeURIComponent(archiveId)}`, {
+    method: "POST"
+  });
+}
+
+export async function apiGetEnhancementData(today?: string) {
+  const qs = today ? `?today=${encodeURIComponent(today)}` : "";
+  return apiFetchAuthed(`/api/patients/enhancement-data${qs}`);
+}
+
+export async function apiMarkEnhancement(
+  mrd: string,
+  opts?: { marked_at?: string; backdated?: boolean }
+) {
+  return apiFetchAuthed(`/api/patients/${encodeURIComponent(mrd)}/enhancement`, {
+    method: "POST",
+    body: JSON.stringify(opts || {})
+  });
 }
 
 export async function apiGetMyDoctorProfile() {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}/api/doctor-profiles/me`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Could not load doctor profile");
+  const data = await apiFetchAuthed("/api/doctor-profiles/me");
   return data.profile;
 }
 
@@ -216,31 +286,9 @@ export async function apiSaveMyDoctorProfile(payload: {
   signature_path?: string;
   stamp_path?: string;
 }) {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}/api/doctor-profiles/me`, {
+  const data = await apiFetchAuthed("/api/doctor-profiles/me", {
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`
-    },
     body: JSON.stringify(payload)
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Could not save doctor profile");
   return data.profile;
-}
-
-export async function apiFetchAuthed(path: string, init?: RequestInit) {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-      Authorization: `Bearer ${token}`
-    }
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
 }
