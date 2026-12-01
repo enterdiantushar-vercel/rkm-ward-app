@@ -1,0 +1,32 @@
+name: Deploy Backend to AWS Lightsail
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull latest backend & restart PM2 on AWS Lightsail
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.LIGHTSAIL_HOST }}
+          username: ${{ secrets.LIGHTSAIL_USER }}
+          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          script: |
+            set -e
+            cd /home/ubuntu/rkm-ward-app
+            git fetch origin main
+            git reset --hard origin/main
+            cd backend
+            npm ci --omit=dev
+            pm2 startOrReload ecosystem.config.js --env production --update-env
+            pm2 save
+            sleep 3
+            curl -sf http://127.0.0.1:5000/api/health
