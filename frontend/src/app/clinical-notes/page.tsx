@@ -227,10 +227,13 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
 
     streamRef.current = stream;
     chunksRef.current = [];
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-    const rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24000 });
+    const mime = ["audio/webm;codecs=opus", "audio/mp4"].find((type) =>
+      MediaRecorder.isTypeSupported(type)
+    );
+    const rec = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      audioBitsPerSecond: 64000
+    });
     mediaRecRef.current = rec;
 
     rec.ondataavailable = (e) => {
@@ -242,7 +245,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
       streamRef.current?.getTracks().forEach((t) => t.stop());
       setRecordingTarget(null);
 
-      const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+      const blob = new Blob(chunksRef.current, { type: rec.mimeType || chunksRef.current[0]?.type || "audio/webm" });
       if (blob.size < 1500) {
         if (target === "main") {
           setAiStatus({ type: "err", text: "Recording too short. Please try again." });
@@ -266,7 +269,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
       const t0 = Date.now();
       setAiStatus({ type: "info", text: "Transcribing multilingual speech and structuring note..." });
       const ac = new AbortController();
-      showBusy("Transcribing and sorting clinical note...", 20000, () => ac.abort());
+      showBusy("Transcribing and sorting clinical note...", 60000, () => ac.abort());
 
       try {
         const b64 = await blobToB64(blob);
@@ -298,7 +301,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
           type: "err",
           text:
             err.name === "AbortError"
-              ? "Took longer than 20 seconds. Check your network and try again, or type the note."
+              ? "Took longer than 60 seconds. Check your network and try again, or type the note."
               : `Speech engine failed: ${err.message}`
         });
       } finally {
@@ -311,7 +314,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
     const label = SECTIONS.find((s) => s.key === fieldKey)?.label || fieldKey;
     recordAudio(fieldKey, async (blob) => {
       const ac = new AbortController();
-      showBusy(`Updating "${label}"...`, 20000, () => ac.abort());
+      showBusy(`Updating "${label}"...`, 60000, () => ac.abort());
 
       try {
         const b64 = await blobToB64(blob);
@@ -337,7 +340,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         const err = e as Error;
         alert(
           err.name === "AbortError"
-            ? "Took longer than 20 seconds. Please try again or type directly."
+            ? "Took longer than 60 seconds. Please try again or type directly."
             : `Could not update field: ${err.message}`
         );
       } finally {

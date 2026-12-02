@@ -1,15 +1,20 @@
-import { getStoredAuth } from "./auth";
+import { clearAuth, getStoredAuth, refreshMongoSession } from "./auth";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 export async function getToken(): Promise<string> {
   const stored = getStoredAuth();
-  return stored?.token || "";
+  if (stored?.token) return stored.token;
+  const refreshed = await refreshMongoSession();
+  if (refreshed) {
+    return getStoredAuth()?.token || "";
+  }
+  return "";
 }
 
 export async function apiFetchAuthed(path: string, init?: RequestInit) {
-  const token = await getToken();
-  const res = await fetch(`${API_BASE}${path}`, {
+  let token = await getToken();
+  let res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -17,6 +22,25 @@ export async function apiFetchAuthed(path: string, init?: RequestInit) {
       Authorization: `Bearer ${token}`
     }
   });
+
+  if (res.status === 401) {
+    const refreshed = await refreshMongoSession();
+    if (refreshed) {
+      token = getStoredAuth()?.token || "";
+      res = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...(init?.headers || {}),
+          Authorization: `Bearer ${token}`
+        }
+      });
+    } else if (typeof window !== "undefined") {
+      clearAuth();
+      window.location.href = "/";
+    }
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;

@@ -35,6 +35,12 @@ async function callDeepgram(buf, mime, model, lang, terms, useTerms = true) {
     "punctuate=true"
   ];
 
+  // The ward's mixed dictation is usually English, Bengali, or Hindi. Hints
+  // bias language detection without preventing a mid-sentence switch.
+  if (lang === "multi" && (model === "nova-3" || model === "nova-3-general")) {
+    params.push("language_hint=en-IN", "language_hint=bn", "language_hint=hi");
+  }
+
   if (useTerms && Array.isArray(terms) && terms.length > 0) {
     params.push(
       ...terms.slice(0, 50).map((t) => `${paramName}=${encodeURIComponent(t)}`)
@@ -63,17 +69,10 @@ async function transcribeAudio({ audioBase64, mime, chart = "nicu", language = "
 
   let r = await callDeepgram(buf, cleanMime, primaryModel, language, terms, true);
 
-  // Fallback 1: Nova-3 without keyterms (e.g. if keyterm + multi-lang combination rejected)
-  if (!r.ok && (r.status === 400 || r.status === 404)) {
-    r = await callDeepgram(buf, cleanMime, "nova-3", language, terms, false);
-  }
-  // Fallback 2: Nova-2 with `keywords=` (never `keyterm=`)
-  if (!r.ok && (r.status === 400 || r.status === 404)) {
-    r = await callDeepgram(buf, cleanMime, "nova-2", language === "multi" ? "en" : language, terms, true);
-  }
-  // Fallback 3: Nova-2 plain
-  if (!r.ok && (r.status === 400 || r.status === 404)) {
-    r = await callDeepgram(buf, cleanMime, "nova-2", "en", [], false);
+  // An unsupported keyterm can cause a 400. Retry on the same model and
+  // language so a mixed-language note never silently becomes English-only.
+  if (!r.ok && r.status === 400 && terms.length > 0) {
+    r = await callDeepgram(buf, cleanMime, primaryModel, language, terms, false);
   }
 
   const j = await r.json();
@@ -86,8 +85,8 @@ async function transcribeAudio({ audioBase64, mime, chart = "nicu", language = "
   const alt = j.results?.channels?.[0]?.alternatives?.[0];
   return {
     text: (alt && alt.transcript) || "",
-    detectedLanguage: j.results?.channels?.[0]?.detected_language || language,
-    confidence: alt?.confidence || null
+    detectedLanguage: alt?.languages?.[0] || j.results?.channels?.[0]?.detected_language || language,
+    confidence: alt?.confidence ?? null
   };
 }
 
