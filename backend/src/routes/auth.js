@@ -10,6 +10,7 @@ const Session = require("../models/Session");
 const DoctorProfile = require("../models/DoctorProfile");
 const { recordAudit, extractClientIp } = require("../services/auditService");
 const { generateOtp, verifyOtpHash, sendOtpSms } = require("../services/otpService");
+const { createSignedStorageUrl } = require("./storage");
 
 const router = express.Router();
 
@@ -20,6 +21,7 @@ function serializeUser(userDoc, extra = {}) {
     email: userDoc.email,
     fullName: userDoc.fullName,
     phone: userDoc.phone || "",
+    avatarPath: userDoc.avatarPath || "",
     role: userDoc.role,
     roles: effectiveRoles,
     is_admin: Boolean(userDoc.is_admin || effectiveRoles.includes("admin")),
@@ -28,6 +30,19 @@ function serializeUser(userDoc, extra = {}) {
     isActive: userDoc.isActive !== false,
     ...extra,
   };
+}
+
+async function serializeUserWithAvatar(userDoc, extra = {}) {
+  const base = serializeUser(userDoc, extra);
+  let avatarUrl = null;
+  if (base.avatarPath) {
+    try {
+      avatarUrl = await createSignedStorageUrl(base.avatarPath, null, 600);
+    } catch (_e) {
+      avatarUrl = null;
+    }
+  }
+  return { ...base, avatarUrl };
 }
 
 function issueAccessToken({ userDoc, jti, otpVerified }) {
@@ -130,7 +145,7 @@ router.post("/login", async (req, res, next) => {
       token,
       refreshToken: rawRefreshToken,
       idleTimeoutMs: config.idleTimeoutMs,
-      user: serializeUser(user, { otpVerified: false }),
+      user: await serializeUserWithAvatar(user, { otpVerified: false }),
     });
   } catch (err) {
     return next(err);
@@ -235,8 +250,47 @@ router.get("/me", requireAuth, async (req, res, next) => {
     }
     const profile = await DoctorProfile.findOne({ user_id: req.user.id }).lean();
     return res.status(200).json({
-      user: serializeUser(user, { otpVerified: req.user.otpVerified }),
+      user: await serializeUserWithAvatar(user, { otpVerified: req.user.otpVerified }),
       profile: profile || null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/auth/profile (Any logged-in user can update their name & profile image)
+router.put("/profile", requireAuth, async (req, res, next) => {
+  try {
+    const { fullName, avatarPath } = req.body || {};
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({ error: "User not found." });
+    }
+
+    if (typeof fullName === "string" && fullName.trim()) {
+      user.fullName = fullName.trim();
+    }
+    if (typeof avatarPath === "string") {
+      user.avatarPath = avatarPath.trim();
+    }
+    await user.save();
+
+    if (user.fullName) {
+      await DoctorProfile.updateOne(
+        { user_id: String(user._id) },
+        { $set: { full_name: user.fullName } }
+      );
+    }
+
+    await recordAudit({
+      req,
+      action: "user_profile_updated",
+      module: "auth",
+      resourceId: String(user._id),
+    });
+
+    return res.status(200).json({
+      user: await serializeUserWithAvatar(user, { otpVerified: req.user.otpVerified }),
     });
   } catch (err) {
     return next(err);
@@ -348,6 +402,7 @@ router.post("/register", requireAuth, requireAdmin, async (req, res, next) => {
       password,
       fullName,
       phone,
+      avatarPath,
       role,
       roles,
       is_admin,
@@ -365,7 +420,7 @@ router.post("/register", requireAuth, requireAdmin, async (req, res, next) => {
       return res.status(409).json({ error: "A user with this email already exists." });
     }
 
-    const validSet = new Set(User.VALID_ROLES || ["admin", "doctor", "nurse", "staff"]);
+    const validSet = new Set(User.VALID_ROLES || ["admin", "doctor", "nurse", "medical_coordinator"]);
     const roleList = Array.isArray(roles)
       ? roles.filter((r) => validSet.has(r))
       : role && validSet.has(role)
@@ -384,6 +439,7 @@ router.post("/register", requireAuth, requireAdmin, async (req, res, next) => {
       passwordHash,
       fullName: String(fullName).trim(),
       phone: String(phone || "").trim(),
+      avatarPath: String(avatarPath || "").trim(),
       role: primaryRole,
       roles: roleList,
       is_admin: Boolean(is_admin || roleList.includes("admin")),

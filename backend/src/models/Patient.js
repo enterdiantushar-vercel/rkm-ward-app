@@ -1,5 +1,14 @@
 const mongoose = require("mongoose");
 
+const weightEntrySchema = new mongoose.Schema(
+  {
+    weight: { type: String, required: true },
+    recorded_by: { type: String, required: true },
+    recorded_at: { type: Date, default: Date.now }
+  },
+  { _id: false }
+);
+
 const patientSchema = new mongoose.Schema(
   {
     mrd: { type: String, required: true, unique: true, index: true },
@@ -19,6 +28,8 @@ const patientSchema = new mongoose.Schema(
     gestational_age: { type: String, default: null },
     birth_weight: { type: String, default: null },
     admission_weight: { type: String, default: null },
+    current_weight: { type: String, default: null },
+    weight_history: { type: [weightEntrySchema], default: [] },
     age_text: { type: String, default: null },
     supabase_created_at: { type: Date, default: null }
   },

@@ -48,19 +48,19 @@ const DEFAULT_USERS = [
 const DEFAULT_POLICIES = [
   {
     module: "ward",
-    allowedRoles: ["admin", "doctor", "nurse", "ward_staff"],
+    allowedRoles: ["admin", "doctor", "nurse"],
     requireOtp: false,
     requireCompleteProfile: false,
   },
   {
     module: "patient",
-    allowedRoles: ["admin", "doctor", "nurse", "ward_staff", "staff"],
+    allowedRoles: ["admin", "doctor", "nurse", "medical_coordinator", "staff"],
     requireOtp: false,
     requireCompleteProfile: false,
   },
   {
     module: "diagnostic",
-    allowedRoles: ["admin", "doctor", "lab_staff", "xray_staff"],
+    allowedRoles: ["admin"],
     requireOtp: false,
     requireCompleteProfile: false,
   },
@@ -119,7 +119,7 @@ async function seed() {
   for (const policy of DEFAULT_POLICIES) {
     await RolePolicy.updateOne(
       { module: policy.module },
-      { $setOnInsert: policy },
+      { $set: policy },
       { upsert: true }
     );
   }

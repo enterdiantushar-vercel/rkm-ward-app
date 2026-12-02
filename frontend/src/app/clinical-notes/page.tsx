@@ -7,10 +7,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileText,
-  Globe,
   Loader2,
   Mic,
   Printer,
+  Save,
+  ShieldAlert,
   Sparkles,
   Square,
   User
@@ -42,6 +43,7 @@ interface PatientFull {
   gestational_age: string | null;
   birth_weight: string | null;
   admission_weight: string | null;
+  current_weight?: string | null;
   age_text: string | null;
 }
 
@@ -71,12 +73,11 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
   const [chartDate] = useState(istTodayStr());
 
   // Dictation & Fields
-  const [voiceLang, setVoiceLang] = useState("multi");
   const [dictation, setDictation] = useState("");
-  const [interimText, setInterimText] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [aiStatus, setAiStatus] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const [saveStatus, setSaveStatus] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
+  const [weightSavedMsg, setWeightSavedMsg] = useState("");
 
   // Voice recording refs
   const mediaRecRef = useRef<MediaRecorder | null>(null);
@@ -84,9 +85,6 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
   const chunksRef = useRef<Blob[]>([]);
   const recTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [recordingTarget, setRecordingTarget] = useState<string | null>(null); // "main" or field key
-  const [browserListening, setBrowserListening] = useState(false);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const browserRecRef = useRef<any>(null);
 
   // Busy Overlay
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
@@ -148,7 +146,8 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
     setBirthWeight(currentPatient.birth_weight || "");
     setAdmissionWeight(currentPatient.admission_weight || "");
     setAgeText(currentPatient.age_text || "");
-    setCurrentWeight("");
+    setCurrentWeight(currentPatient.current_weight || "");
+    setWeightSavedMsg("");
     setFields({});
     setDictation("");
     setAiStatus(null);
@@ -277,7 +276,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
           {
             audio: b64,
             mime: blob.type,
-            language: voiceLang,
+            language: "multi",
             sort: true,
             chart: template,
             prior: dictation
@@ -322,7 +321,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
           {
             audio: b64,
             mime: blob.type,
-            language: voiceLang,
+            language: "multi",
             sort: true,
             chart: template,
             field: fieldKey
@@ -349,55 +348,19 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
     });
   }
 
-  function toggleBrowserVoice() {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      alert("Browser Speech Recognition is not supported here. Please use Google Chrome.");
+  async function saveCurrentWeightOnly() {
+    if (!currentPatient || !currentWeight.trim()) {
+      setWeightSavedMsg("Enter current weight first.");
       return;
     }
-
-    if (browserListening) {
-      setBrowserListening(false);
-      browserRecRef.current?.stop();
-      return;
+    try {
+      await apiUpdatePatient(String(currentPatient.mrd), {
+        current_weight: currentWeight.trim()
+      });
+      setWeightSavedMsg("Current weight logged.");
+    } catch (err) {
+      setWeightSavedMsg(err instanceof Error ? err.message : "Could not save weight.");
     }
-
-    const rec = new SR();
-    rec.continuous = true;
-    rec.interimResults = true;
-    const langMap: Record<string, string> = {
-      multi: "en-IN",
-      en: "en-IN",
-      bn: "bn-IN",
-      hi: "hi-IN"
-    };
-    rec.lang = langMap[voiceLang] || "en-IN";
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rec.onresult = (e: any) => {
-      let interim = "";
-      let appended = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) appended += (appended ? " " : "") + t.trim();
-        else interim += t;
-      }
-      if (appended) {
-        setDictation((prev) => prev + (prev && !/\s$/.test(prev) ? " " : "") + appended);
-      }
-      setInterimText(interim ? `Hearing: ${interim}` : "");
-    };
-
-    rec.onerror = () => setBrowserListening(false);
-    rec.onend = () => {
-      setBrowserListening(false);
-      setInterimText("");
-    };
-
-    browserRecRef.current = rec;
-    setBrowserListening(true);
-    rec.start();
   }
 
   function applySortedFields(sorted: Record<string, string>, t0: number, ms?: { stt?: string; sort?: string }) {
@@ -569,16 +532,11 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
         storage_provider: storageProvider
       });
 
-      const url = URL.createObjectURL(out.blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = out.filename;
-      a.click();
-      URL.revokeObjectURL(url);
-
       setSaveStatus({
         type: warnMsg ? "err" : "ok",
-        text: warnMsg || "Clinical note saved to MongoDB, PDF stored privately in Cloudflare R2, and downloaded."
+        text:
+          warnMsg ||
+          "IPD Progress Note PDF saved privately in Cloudflare R2 and logged in Patient Data Module."
       });
     } catch (e) {
       setSaveStatus({
@@ -614,8 +572,8 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
   return (
     <div className="min-h-screen bg-[#F4F7F8]">
       <AppHeader
-        title={template === "nicu" ? "NICU / PICU IPD Chart" : "IPD Clinical Round Note"}
-        subtitle="Multilingual Voice Scribe & Digital Treatment Sheet"
+        title="IPD Progress Note"
+        subtitle={template === "nicu" ? "NICU / Pediatric Progress Sheet" : "Inpatient Daily Progress Sheet"}
         backHref={backTarget}
         backLabel={backLabel}
         userEmail={email}
@@ -668,27 +626,9 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
                   </p>
                 </div>
 
-                {/* Template Switcher */}
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setTemplate("nicu")}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                      template === "nicu" ? "bg-teal-700 text-white" : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    NICU / Pediatric
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTemplate("adult")}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                      template === "adult" ? "bg-teal-700 text-white" : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Adult Ward / ICU
-                  </button>
-                </div>
+                <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                  {template === "nicu" ? "NICU / Pediatric Format" : "Adult IPD Format"}
+                </span>
               </div>
 
               <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
@@ -750,12 +690,30 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">Current Weight</label>
-                      <input
-                        className="clinical-input"
-                        placeholder="e.g. 1.52 kg"
-                        value={currentWeight}
-                        onChange={(e) => setCurrentWeight(e.target.value)}
-                      />
+                      <div className="flex gap-1.5">
+                        <input
+                          className="clinical-input"
+                          placeholder="e.g. 1.52 kg"
+                          value={currentWeight}
+                          onChange={(e) => {
+                            setCurrentWeight(e.target.value);
+                            setWeightSavedMsg("");
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={saveCurrentWeightOnly}
+                          className="btn-outline px-2.5 text-xs shrink-0"
+                          title="Log Current Weight"
+                        >
+                          <Save className="h-3.5 w-3.5 text-teal-700" />
+                        </button>
+                      </div>
+                      {weightSavedMsg && (
+                        <span className="mt-1 block text-[11px] font-semibold text-teal-700">
+                          {weightSavedMsg}
+                        </span>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -782,11 +740,8 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
             <section className="clinical-card p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-2 text-base font-bold text-teal-800">
-                  <Mic className="h-4 w-4" /> 1. Dictate or Type Clinical Note
+                  <Mic className="h-4 w-4" /> 1. Dictate or Type IPD Progress Note
                 </h3>
-                <span className="rounded-full bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800">
-                  English &bull; Bengali &bull; Hindi Code-Switching
-                </span>
               </div>
 
               <div className="mb-3 flex flex-wrap items-center gap-2.5">
@@ -818,33 +773,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
                   <Sparkles className="h-4 w-4" />
                   Done — Structure with AI
                 </button>
-
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-                  <Globe className="h-4 w-4 text-slate-500" />
-                  <select
-                    value={voiceLang}
-                    onChange={(e) => setVoiceLang(e.target.value)}
-                    className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none"
-                  >
-                    <option value="multi">Auto Multilingual (EN + BN + HI)</option>
-                    <option value="en">English (India)</option>
-                    <option value="bn">Bengali</option>
-                    <option value="hi">Hindi</option>
-                  </select>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={toggleBrowserVoice}
-                  className={`btn-outline py-2 text-xs ${browserListening ? "border-rose-500 text-rose-700" : ""}`}
-                >
-                  {browserListening ? "Stop Browser Voice" : "Backup Voice"}
-                </button>
               </div>
-
-              {interimText && (
-                <p className="mb-2 text-xs italic text-sky-700">{interimText}</p>
-              )}
 
               {/* Checklist Pills */}
               <div className="mb-3 flex flex-wrap gap-1.5">
@@ -912,7 +841,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
               </div>
               <p className="mb-4 flex items-center gap-1.5 text-xs text-slate-600">
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                Amber highlight = unclear word marked <code className="font-mono">[?]</code>. Tap Speak on any field to re-dictate just that section.
+                Amber highlight = unclear word marked <code className="font-mono">[?]</code>. Correct it before saving — any uncorrected <code className="font-mono">[?...]</code> items are automatically excluded from the printed/saved PDF.
               </p>
 
               <div className="space-y-4">
@@ -1041,17 +970,47 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
 export default function ClinicalNotesPage() {
   return (
     <AuthGuard>
-      {({ userId, email }) => (
-        <Suspense
-          fallback={
-            <div className="flex min-h-screen items-center justify-center bg-[#F4F7F8] text-sm text-slate-600">
-              Loading Clinical Scribe...
+      {({ userId, email, isAdmin, roles }) => {
+        const canAccessWard =
+          isAdmin || roles.includes("doctor") || roles.includes("nurse");
+        if (!canAccessWard) {
+          return (
+            <div className="min-h-screen bg-[#F4F7F8]">
+              <AppHeader
+                title="IPD Progress Note"
+                subtitle="Ward Module"
+                backHref="/"
+                backLabel="Dashboard"
+                userEmail={email}
+              />
+              <main className="mx-auto max-w-lg px-4 py-16 text-center">
+                <div className="clinical-card p-8">
+                  <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-rose-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Access Restricted</h2>
+                  <p className="mt-2 text-sm text-slate-600">
+                    IPD Progress Notes are restricted to Doctors, Nurses, and Administrators.
+                  </p>
+                  <Link href="/" className="btn-teal mt-5 inline-flex">
+                    Return to Dashboard
+                  </Link>
+                </div>
+              </main>
             </div>
-          }
-        >
-          <ClinicalNotesContent userId={userId} email={email} />
-        </Suspense>
-      )}
+          );
+        }
+
+        return (
+          <Suspense
+            fallback={
+              <div className="flex min-h-screen items-center justify-center bg-[#F4F7F8] text-sm text-slate-600">
+                Loading IPD Progress Note...
+              </div>
+            }
+          >
+            <ClinicalNotesContent userId={userId} email={email} />
+          </Suspense>
+        );
+      }}
     </AuthGuard>
   );
 }

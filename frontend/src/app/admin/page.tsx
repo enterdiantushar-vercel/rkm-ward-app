@@ -18,7 +18,7 @@ import AppHeader from "@/components/AppHeader";
 import AuthGuard from "@/components/AuthGuard";
 import { apiFetchAuthed, getToken } from "@/lib/api";
 
-const ALL_ROLES = ["admin", "doctor", "nurse", "ward_staff", "lab_staff", "xray_staff", "staff"];
+const ALL_ROLES = ["admin", "doctor", "nurse", "medical_coordinator"];
 
 interface AdminUserRow {
   id: string;
@@ -530,22 +530,6 @@ function AdminPanelInner({ email, isAdmin }: { email: string; isAdmin: boolean }
                       })}
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={pol.requireOtp}
-                      onChange={(e) =>
-                        setPolicies((prev) =>
-                          prev.map((item) =>
-                            item.module === pol.module
-                              ? { ...item, requireOtp: e.target.checked }
-                              : item
-                          )
-                        )
-                      }
-                    />
-                    Require Mobile OTP Verification
-                  </label>
                   <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"

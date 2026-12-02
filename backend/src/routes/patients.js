@@ -263,6 +263,16 @@ router.post("/", requireAuth, requireModuleAccess("patient"), async (req, res, n
       los_days: body.los_days ?? null,
       los_start_date: body.los_start_date || null,
       is_discharged: Boolean(body.is_discharged),
+      sex: body.sex || null,
+      dob: body.dob || null,
+      gestational_age: body.gestational_age || null,
+      birth_weight: body.birth_weight || null,
+      admission_weight: body.admission_weight || null,
+      current_weight: body.current_weight || null,
+      weight_history: body.current_weight
+        ? [{ weight: String(body.current_weight).trim(), recorded_by: req.user.email, recorded_at: new Date() }]
+        : [],
+      age_text: body.age_text || null,
     });
 
     await recordAudit({
@@ -324,9 +334,22 @@ router.patch("/:mrd", requireAuth, requireModuleAccess("patient"), async (req, r
       });
     }
 
+    const updateOps = { $set: payload };
+    if (payload.current_weight && String(payload.current_weight).trim()) {
+      const cleanWt = String(payload.current_weight).trim();
+      payload.current_weight = cleanWt;
+      updateOps.$push = {
+        weight_history: {
+          weight: cleanWt,
+          recorded_by: req.user.email,
+          recorded_at: new Date(),
+        },
+      };
+    }
+
     const updated = await Patient.findOneAndUpdate(
       { mrd },
-      { $set: payload },
+      updateOps,
       { new: true, lean: true }
     );
 

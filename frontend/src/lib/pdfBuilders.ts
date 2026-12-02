@@ -323,8 +323,16 @@ export function buildClinicalNotePdf(input: ClinicalPdfInput): { blob: Blob; fil
   head(true);
   let lastGrp = "";
 
+function stripUncorrectedUncertainty(raw: string): string {
+  return String(raw || "")
+    .replace(/\[\?[^\]]*\]/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:])/g, "$1")
+    .trim();
+}
+
   sectionList.forEach(({ key, label, group }) => {
-    const text = (sections[key] || "").trim();
+    const text = stripUncorrectedUncertainty(sections[key] || "");
     if (!text) return;
 
     if (group && group !== lastGrp) {

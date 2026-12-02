@@ -89,10 +89,15 @@ export default function AppHeader({
           )}
           {userEmail && (
             <>
-              <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-teal-50">
+              <Link
+                href="/profile"
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-teal-50 hover:bg-white/25 transition"
+                title="My Profile"
+              >
                 <UserCheck className="h-3.5 w-3.5" />
-                {userEmail}
-              </span>
+                <span className="hidden md:inline">{userEmail}</span>
+                <span className="md:hidden">Profile</span>
+              </Link>
               <button
                 type="button"
                 onClick={handleLogout}

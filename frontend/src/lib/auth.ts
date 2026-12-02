@@ -8,6 +8,8 @@ export interface AuthUser {
   email: string;
   fullName: string;
   phone?: string;
+  avatarPath?: string;
+  avatarUrl?: string | null;
   role: string;
   roles?: string[];
   is_admin: boolean;

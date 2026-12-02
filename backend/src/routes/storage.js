@@ -15,6 +15,7 @@ const ALLOWED_PREFIXES = [
   "patient-photos/",
   "clinical-pdfs/",
   "doctor-signatures/",
+  "avatars/",
   "diagnostics/",
 ];
 
@@ -35,9 +36,15 @@ function sanitizeStorageKey(rawPath) {
 }
 
 function assertSignatureOwnership(key, user) {
-  if (!key.startsWith("doctor-signatures/")) return true;
-  if (user?.is_admin) return true;
-  return key.startsWith(`doctor-signatures/${user.id}/`);
+  if (key.startsWith("doctor-signatures/")) {
+    if (user?.is_admin) return true;
+    return key.startsWith(`doctor-signatures/${user.id}/`);
+  }
+  if (key.startsWith("avatars/")) {
+    if (user?.is_admin) return true;
+    return key.startsWith(`avatars/${user.id}/`);
+  }
+  return true;
 }
 
 function mapSupabaseBucketAndPath(key) {

@@ -3,6 +3,7 @@ const { requireAuth, requireModuleAccess } = require("../middleware/auth");
 const { getDbStatus } = require("../config/db");
 const ClinicalChart = require("../models/ClinicalChart");
 const DailyPhoto = require("../models/DailyPhoto");
+const Patient = require("../models/Patient");
 const { isR2Configured } = require("../services/r2Service");
 const { recordAudit } = require("../services/auditService");
 const { createSignedStorageUrl } = require("./storage");
@@ -87,6 +88,23 @@ router.post("/", requireAuth, requireModuleAccess("ward"), async (req, res, next
         uploaded_by: req.user.email || "",
         uploaded_at: new Date(),
       });
+    }
+
+    if (data && data.current_weight && String(data.current_weight).trim()) {
+      const cleanWt = String(data.current_weight).trim();
+      await Patient.updateOne(
+        { mrd: String(mrd).trim() },
+        {
+          $set: { current_weight: cleanWt },
+          $push: {
+            weight_history: {
+              weight: cleanWt,
+              recorded_by: req.user.email || "",
+              recorded_at: new Date(),
+            },
+          },
+        }
+      );
     }
 
     await recordAudit({

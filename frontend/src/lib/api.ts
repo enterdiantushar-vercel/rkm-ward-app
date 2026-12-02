@@ -316,3 +316,14 @@ export async function apiSaveMyDoctorProfile(payload: {
   });
   return data.profile;
 }
+
+export async function apiUpdateMyProfile(payload: {
+  fullName: string;
+  avatarPath?: string;
+}) {
+  const data = await apiFetchAuthed("/api/auth/profile", {
+    method: "PUT",
+    body: JSON.stringify(payload)
+  });
+  return data.user;
+}

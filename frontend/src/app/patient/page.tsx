@@ -74,6 +74,14 @@ interface PatientRecord {
   los_start_date: string | null;
   is_discharged: boolean;
   discharged_date: string | null;
+  sex?: string | null;
+  dob?: string | null;
+  gestational_age?: string | null;
+  birth_weight?: string | null;
+  admission_weight?: string | null;
+  current_weight?: string | null;
+  weight_history?: { weight: string; recorded_by: string; recorded_at: string }[];
+  age_text?: string | null;
 }
 
 interface PhotoEntry {
@@ -1004,6 +1012,40 @@ function PatientDetailContent({
                           {h.new_bed || "-"} ({h.changed_by})
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {(patient.sex ||
+                    patient.dob ||
+                    patient.gestational_age ||
+                    patient.birth_weight ||
+                    patient.admission_weight ||
+                    patient.current_weight ||
+                    (patient.weight_history && patient.weight_history.length > 0)) && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-2">
+                      <strong className="block text-slate-800">Clinical Demographics &amp; Weight Log:</strong>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1">
+                        {patient.sex && <span>Sex: <strong>{patient.sex}</strong></span>}
+                        {patient.dob && <span>DOB: <strong>{patient.dob}</strong></span>}
+                        {patient.gestational_age && <span>GA at Birth: <strong>{patient.gestational_age}</strong></span>}
+                        {patient.birth_weight && <span>Birth Wt: <strong>{patient.birth_weight}</strong></span>}
+                        {patient.admission_weight && <span>Admission Wt: <strong>{patient.admission_weight}</strong></span>}
+                        {patient.current_weight && <span>Latest Current Wt: <strong>{patient.current_weight}</strong></span>}
+                      </div>
+                      {patient.weight_history && patient.weight_history.length > 0 && (
+                        <div className="border-t border-slate-200 pt-2 space-y-0.5 text-[11px] text-slate-600">
+                          <div className="font-semibold text-slate-700">Current Weight History:</div>
+                          {patient.weight_history
+                            .slice()
+                            .reverse()
+                            .map((w, idx) => (
+                              <div key={idx}>
+                                {new Date(w.recorded_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}:{" "}
+                                <strong>{w.weight}</strong> — saved by {w.recorded_by || "unknown"}
+                              </div>
+                            ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

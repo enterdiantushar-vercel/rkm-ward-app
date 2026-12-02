@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, BedDouble, FileText, Mic, Printer, Search, Users } from "lucide-react";
+import { ArrowLeft, BedDouble, Mic, Search, ShieldAlert, Users } from "lucide-react";
 import { apiListPatients } from "@/lib/api";
 import { WARDS } from "@/lib/constants";
 import AppHeader from "@/components/AppHeader";
@@ -83,7 +83,36 @@ export default function WardPage() {
 
   return (
     <AuthGuard>
-      {({ email }) => (
+      {({ email, isAdmin, roles }) => {
+        const canAccessWard =
+          isAdmin || roles.includes("doctor") || roles.includes("nurse");
+        if (!canAccessWard) {
+          return (
+            <div className="min-h-screen bg-[#F4F7F8]">
+              <AppHeader
+                title="Ward Module"
+                subtitle="Inpatient Rounds & Bedside Clinical Charting"
+                backHref="/"
+                backLabel="Dashboard"
+                userEmail={email}
+              />
+              <main className="mx-auto max-w-lg px-4 py-16 text-center">
+                <div className="clinical-card p-8">
+                  <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-rose-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Access Restricted</h2>
+                  <p className="mt-2 text-sm text-slate-600">
+                    The Ward Module is restricted to Doctors, Nurses, and Administrators.
+                  </p>
+                  <Link href="/" className="btn-teal mt-5 inline-flex">
+                    Return to Dashboard
+                  </Link>
+                </div>
+              </main>
+            </div>
+          );
+        }
+
+        return (
         <div className="min-h-screen bg-[#F4F7F8]">
           <AppHeader
             title="Ward Module"
@@ -96,7 +125,6 @@ export default function WardPage() {
                 href="/ward-list"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 transition"
               >
-                <Printer className="h-3.5 w-3.5" />
                 <span>Ward Census Print</span>
               </Link>
             }
@@ -172,7 +200,7 @@ export default function WardPage() {
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">Ward: {selectedWard}</h2>
                     <p className="text-xs text-slate-500">
-                      Click &ldquo;Voice Round Note&rdquo; to dictate daily assessment or open the patient chart.
+                      Click &ldquo;IPD Progress Note&rdquo; to dictate or write daily assessment.
                     </p>
                   </div>
                   <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
@@ -226,14 +254,7 @@ export default function WardPage() {
                             className="btn-teal py-2 text-xs"
                           >
                             <Mic className="h-3.5 w-3.5" />
-                            Voice Round Note
-                          </Link>
-                          <Link
-                            href={`/patient?mrd=${encodeURIComponent(p.mrd)}`}
-                            className="btn-outline py-2 text-xs"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            Patient Chart
+                            IPD Progress Note
                           </Link>
                         </div>
                       </div>
@@ -244,7 +265,8 @@ export default function WardPage() {
             )}
           </main>
         </div>
-      )}
+        );
+      }}
     </AuthGuard>
   );
 }
