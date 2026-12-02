@@ -91,6 +91,12 @@ export default function PatientsPage() {
   const [newAdmitDate, setNewAdmitDate] = useState("");
   const [newCat, setNewCat] = useState("Medicine");
   const [newLos, setNewLos] = useState("");
+  const [newSex, setNewSex] = useState("");
+  const [newDob, setNewDob] = useState("");
+  const [newGa, setNewGa] = useState("");
+  const [newBirthWt, setNewBirthWt] = useState("");
+  const [newAdmWt, setNewAdmWt] = useState("");
+  const [newAgeText, setNewAgeText] = useState("");
   const [addMsg, setAddMsg] = useState("");
 
   // Modals
@@ -182,7 +188,13 @@ export default function PatientsPage() {
       pmjay_id: newPmjay.trim() || null,
       los_days: losDays,
       los_start_date: losDays ? newAdmitDate || null : null,
-      is_discharged: false
+      is_discharged: false,
+      sex: newSex || null,
+      dob: newDob || null,
+      gestational_age: newGa.trim() || null,
+      birth_weight: newBirthWt.trim() || null,
+      admission_weight: newAdmWt.trim() || null,
+      age_text: newAgeText.trim() || null
     };
 
     try {
@@ -201,6 +213,12 @@ export default function PatientsPage() {
     setNewUnit("");
     setNewAdmitDate("");
     setNewLos("");
+    setNewSex("");
+    setNewDob("");
+    setNewGa("");
+    setNewBirthWt("");
+    setNewAdmWt("");
+    setNewAgeText("");
     await loadData();
   }
 
@@ -392,6 +410,18 @@ export default function PatientsPage() {
           setNewCat={setNewCat}
           newLos={newLos}
           setNewLos={setNewLos}
+          newSex={newSex}
+          setNewSex={setNewSex}
+          newDob={newDob}
+          setNewDob={setNewDob}
+          newGa={newGa}
+          setNewGa={setNewGa}
+          newBirthWt={newBirthWt}
+          setNewBirthWt={setNewBirthWt}
+          newAdmWt={newAdmWt}
+          setNewAdmWt={setNewAdmWt}
+          newAgeText={newAgeText}
+          setNewAgeText={setNewAgeText}
           addMsg={addMsg}
           handleAddPatient={handleAddPatient}
           activeForExport={activeForExport}
@@ -712,6 +742,67 @@ function PatientsInner(props: any) {
                   />
                 </div>
               )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Sex (optional)</label>
+                <select
+                  className="clinical-input"
+                  value={props.newSex}
+                  onChange={(e) => props.setNewSex(e.target.value)}
+                >
+                  <option value="">Not set</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">DOB (NICU/Ped optional)</label>
+                <input
+                  type="date"
+                  className="clinical-input"
+                  value={props.newDob}
+                  onChange={(e) => props.setNewDob(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">GA at Birth (optional)</label>
+                <input
+                  type="text"
+                  className="clinical-input"
+                  placeholder="e.g. 32+3"
+                  value={props.newGa}
+                  onChange={(e) => props.setNewGa(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Birth Weight (optional)</label>
+                <input
+                  type="text"
+                  className="clinical-input"
+                  placeholder="e.g. 1.45 kg"
+                  value={props.newBirthWt}
+                  onChange={(e) => props.setNewBirthWt(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Admission Weight (optional)</label>
+                <input
+                  type="text"
+                  className="clinical-input"
+                  placeholder="e.g. 1.40 kg"
+                  value={props.newAdmWt}
+                  onChange={(e) => props.setNewAdmWt(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Age (Adult optional)</label>
+                <input
+                  type="text"
+                  className="clinical-input"
+                  placeholder="e.g. 54 years"
+                  value={props.newAgeText}
+                  onChange={(e) => props.setNewAgeText(e.target.value)}
+                />
+              </div>
             </div>
             <div className="mt-4 flex items-center gap-3">
               <button type="submit" className="btn-teal">Save Patient</button>

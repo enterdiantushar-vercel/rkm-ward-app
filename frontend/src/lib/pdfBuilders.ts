@@ -290,6 +290,8 @@ export function buildClinicalNotePdf(input: ClinicalPdfInput): { blob: Blob; fil
         ["Unit", String(p.doctor_unit || "")],
         ["Age", String(p.age_text || "")],
         ["Sex", String(p.sex || "")],
+        ["Admission wt", String(p.admission_weight || "")],
+        ["Current wt", currentWeight],
         ["Date", fdate(chartDate)],
         ["Date of admission", fdate(p.admission_date)]
       ];

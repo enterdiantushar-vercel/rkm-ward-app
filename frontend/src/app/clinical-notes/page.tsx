@@ -348,18 +348,38 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
     });
   }
 
-  async function saveCurrentWeightOnly() {
-    if (!currentPatient || !currentWeight.trim()) {
-      setWeightSavedMsg("Enter current weight first.");
+  function buildPendingPatientPatch(includeCurrentWeight = true): Record<string, string> {
+    if (!currentPatient) return {};
+    const patch: Record<string, string> = {};
+    if (!currentPatient.sex && sex.trim()) patch.sex = sex.trim();
+    if (!currentPatient.dob && dob.trim()) patch.dob = dob.trim();
+    if (!currentPatient.gestational_age && ga.trim()) patch.gestational_age = ga.trim();
+    if (!currentPatient.birth_weight && birthWeight.trim()) patch.birth_weight = birthWeight.trim();
+    if (!currentPatient.admission_weight && admissionWeight.trim()) {
+      patch.admission_weight = admissionWeight.trim();
+    }
+    if (!currentPatient.age_text && ageText.trim()) patch.age_text = ageText.trim();
+    if (includeCurrentWeight && currentWeight.trim()) {
+      patch.current_weight = currentWeight.trim();
+    }
+    return patch;
+  }
+
+  async function saveDemographicsAndWeight() {
+    if (!currentPatient) return;
+    const patch = buildPendingPatientPatch(true);
+    if (Object.keys(patch).length === 0) {
+      setWeightSavedMsg("Nothing new to save.");
       return;
     }
     try {
-      await apiUpdatePatient(String(currentPatient.mrd), {
-        current_weight: currentWeight.trim()
-      });
-      setWeightSavedMsg("Current weight logged.");
+      const updated = (await apiUpdatePatient(String(currentPatient.mrd), patch)) as PatientFull;
+      setPatients((prev) =>
+        prev.map((p) => (String(p.mrd) === String(updated.mrd) ? updated : p))
+      );
+      setWeightSavedMsg("Saved & locked demographics; current weight logged.");
     } catch (err) {
-      setWeightSavedMsg(err instanceof Error ? err.message : "Could not save weight.");
+      setWeightSavedMsg(err instanceof Error ? err.message : "Could not save details.");
     }
   }
 
@@ -451,22 +471,20 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
 
     try {
       let warnMsg = "";
-      const demoUpdate: Record<string, string> = {};
-      if (!currentPatient.sex && sex.trim()) demoUpdate.sex = sex.trim();
-      if (template === "nicu") {
-        if (!currentPatient.dob && dob.trim()) demoUpdate.dob = dob.trim();
-        if (!currentPatient.gestational_age && ga.trim()) demoUpdate.gestational_age = ga.trim();
-        if (!currentPatient.birth_weight && birthWeight.trim()) demoUpdate.birth_weight = birthWeight.trim();
-        if (!currentPatient.admission_weight && admissionWeight.trim()) {
-          demoUpdate.admission_weight = admissionWeight.trim();
-        }
-      } else if (!currentPatient.age_text && ageText.trim()) {
-        demoUpdate.age_text = ageText.trim();
-      }
+      const demoUpdate = buildPendingPatientPatch(true);
+      let updatedFromServer: PatientFull | null = null;
 
       if (Object.keys(demoUpdate).length > 0) {
         try {
-          await apiUpdatePatient(String(currentPatient.mrd), demoUpdate);
+          updatedFromServer = (await apiUpdatePatient(
+            String(currentPatient.mrd),
+            demoUpdate
+          )) as PatientFull;
+          setPatients((prev) =>
+            prev.map((p) =>
+              String(p.mrd) === String(updatedFromServer!.mrd) ? updatedFromServer! : p
+            )
+          );
         } catch (pErr) {
           warnMsg += `Demographics save warning: ${
             pErr instanceof Error ? pErr.message : String(pErr)
@@ -482,7 +500,7 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
 
       const mergedPatient = {
         ...currentPatient,
-        ...demoUpdate,
+        ...(updatedFromServer || demoUpdate),
         sex: sex || currentPatient.sex,
         dob: dob || currentPatient.dob,
         gestational_age: ga || currentPatient.gestational_age,
@@ -678,43 +696,6 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
                         onChange={(e) => setBirthWeight(e.target.value)}
                       />
                     </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">Admission Weight</label>
-                      <input
-                        className="clinical-input"
-                        placeholder="e.g. 1.40 kg"
-                        value={admissionWeight}
-                        disabled={!!currentPatient.admission_weight}
-                        onChange={(e) => setAdmissionWeight(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">Current Weight</label>
-                      <div className="flex gap-1.5">
-                        <input
-                          className="clinical-input"
-                          placeholder="e.g. 1.52 kg"
-                          value={currentWeight}
-                          onChange={(e) => {
-                            setCurrentWeight(e.target.value);
-                            setWeightSavedMsg("");
-                          }}
-                        />
-                        <button
-                          type="button"
-                          onClick={saveCurrentWeightOnly}
-                          className="btn-outline px-2.5 text-xs shrink-0"
-                          title="Log Current Weight"
-                        >
-                          <Save className="h-3.5 w-3.5 text-teal-700" />
-                        </button>
-                      </div>
-                      {weightSavedMsg && (
-                        <span className="mt-1 block text-[11px] font-semibold text-teal-700">
-                          {weightSavedMsg}
-                        </span>
-                      )}
-                    </div>
                   </>
                 ) : (
                   <div>
@@ -730,9 +711,49 @@ function ClinicalNotesContent({ userId, email }: { userId: string; email: string
                 )}
 
                 <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Admission Weight</label>
+                  <input
+                    className="clinical-input"
+                    placeholder="e.g. 1.40 kg"
+                    value={admissionWeight}
+                    disabled={!!currentPatient.admission_weight}
+                    onChange={(e) => setAdmissionWeight(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Current Weight (Daily)
+                  </label>
+                  <input
+                    className="clinical-input"
+                    placeholder="e.g. 1.52 kg"
+                    value={currentWeight}
+                    onChange={(e) => {
+                      setCurrentWeight(e.target.value);
+                      setWeightSavedMsg("");
+                    }}
+                  />
+                </div>
+
+                <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Chart Date</label>
                   <input type="date" className="clinical-input bg-slate-50" value={chartDate} disabled />
                 </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={saveDemographicsAndWeight}
+                  className="btn-outline py-1.5 text-xs"
+                >
+                  <Save className="h-3.5 w-3.5 text-teal-700" />
+                  Save Details &amp; Current Weight
+                </button>
+                {weightSavedMsg && (
+                  <span className="text-xs font-semibold text-teal-700">{weightSavedMsg}</span>
+                )}
               </div>
             </section>
 
