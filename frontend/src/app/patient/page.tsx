@@ -14,7 +14,6 @@ import {
   Eye,
   FileText,
   Loader2,
-  Mic,
   RefreshCw,
   Trash2,
   Upload,
@@ -805,21 +804,13 @@ function PatientDetailContent({
 
         <div className="mt-3 flex flex-wrap gap-2 pt-2">
           {isIpd ? (
-            <>
-              <Link
-                href={`/clinical-notes?mrd=${encodeURIComponent(mrd)}&return=patient`}
-                className="btn-teal py-2 text-xs"
-              >
-                <Mic className="h-3.5 w-3.5" /> Dictate Note (AI)
-              </Link>
-              <button
-                type="button"
-                onClick={() => triggerCapture(type)}
-                className="btn-outline py-2 text-xs"
-              >
-                <Camera className="h-3.5 w-3.5" /> Upload Photo
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => triggerCapture(type)}
+              className="btn-outline py-2 text-xs"
+            >
+              <Camera className="h-3.5 w-3.5" /> Upload Photo
+            </button>
           ) : (
             <button
               type="button"
@@ -901,28 +892,6 @@ function PatientDetailContent({
           </div>
         ) : (
           <>
-            {/* Daily Doctor Rounds Voice Scribe Banner */}
-            <section className="clinical-card border-l-4 border-l-teal-700 p-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-                    <Mic className="h-4 w-4 text-teal-700" />
-                    Daily Doctor Rounds &bull; Digital Clinical Scribe
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-600">
-                    Dictate daily round notes in English, Bengali, Hindi, or code-mixed speech. Claude AI structures it, you review &amp; sign, and the PDF attaches automatically to IPD Chart.
-                  </p>
-                </div>
-                <Link
-                  href={`/clinical-notes?mrd=${encodeURIComponent(mrd)}&return=patient`}
-                  className="btn-teal"
-                >
-                  <Mic className="h-4 w-4" />
-                  Dictate Clinical Round Note
-                </Link>
-              </div>
-            </section>
-
             {/* Ward / Bed / Unit / LOS Edit Card */}
             <section className="clinical-card p-5 border-l-4 border-l-teal-600">
               {losBanner}

@@ -1,6 +1,6 @@
 export const WARDS = [
   "NICU 1", "NICU 2", "PICU", "CW-CTVS", "A2", "A3", "B1", "B2", "B3",
-  "C2", "C3", "C5", "PWM", "PWS", "GE", "CW", "EXT CW", "HDU I", "CCU", "ICU", "HDUII"
+  "C2", "C3", "C5", "PWM", "PWS", "GE", "CW", "EXT CW", "HDU I", "CCU", "ICU", "SICU", "HDUII"
 ];
 
 export const GEOTAG_SLOTS = [
